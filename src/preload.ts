@@ -207,6 +207,12 @@ function onAgentStepDelay(callback: (_event: any, sessionId: string, delay: { ms
   return () => ipcRenderer.removeListener('agent:step-delay', callback);
 }
 
+// How the agent sees the page: "dom" (text snapshot), "visual" (screenshot every step), or "screenshot" (one-off).
+function onAgentMode(callback: (_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => void) {
+  ipcRenderer.on('agent:mode', callback);
+  return () => ipcRenderer.removeListener('agent:mode', callback);
+}
+
 function onAgentStepWait(callback: (_event: any, sessionId: string, wait: { ms: number }) => void) {
   ipcRenderer.on('agent:step-wait', callback);
   return () => ipcRenderer.removeListener('agent:step-wait', callback);
@@ -340,6 +346,7 @@ contextBridge.exposeInMainWorld('api', {
     onAgentSupervisor,
     onAgentStepDelay,
     onAgentStepWait,
+    onAgentMode,
     onAgentNotes,
     onAgentTip,
     onOpenUrlInNewTab,

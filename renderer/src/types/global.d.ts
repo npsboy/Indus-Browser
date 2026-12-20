@@ -85,6 +85,7 @@ declare global {
       onAgentSupervisor: (callback: (_event: any, sessionId: string, info: { count: number; limit: number; task: string; refinedPrompt: string | null }) => void) => (() => void);
       onAgentStepDelay: (callback: (_event: any, sessionId: string, delay: { ms: number; reason?: string; isDefault?: boolean } | null) => void) => (() => void);
       onAgentStepWait: (callback: (_event: any, sessionId: string, wait: { ms: number }) => void) => (() => void);
+      onAgentMode: (callback: (_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => void) => (() => void);
       onAgentTip: (callback: (_event: any, sessionId: string, tip: { id: string; auto: boolean; description: string; text: string }) => void) => (() => void);
       onAgentNotes: (callback: (_event: any, sessionId: string, notes: string) => void) => (() => void);
       onOpenUrlInNewTab: (callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) => (() => void);

@@ -1012,8 +1012,9 @@ function App() {
     return () => window.removeEventListener('mousemove', handleMouseMove);
   }, [showMouseCoords]);
   // A 'mode' message marks where the conversation switched between chat and the agent; its text is the side it switched to.
-  type ChatMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'supervisor' | 'mode'; text: string };
-  type AgentHistoryMessage = ChatMessage & { role: Exclude<ChatMessage['role'], 'mode'> };
+  // A 'view' message marks how the agent sees the page from there on: 'dom', 'visual', or a one-off 'screenshot'.
+  type ChatMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'supervisor' | 'mode' | 'view'; text: string };
+  type AgentHistoryMessage = ChatMessage & { role: Exclude<ChatMessage['role'], 'mode' | 'view'> };
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   // The agent's notepad (its short-term memory), mirrored live from main. It belongs to
   // the sidebar conversation: saved with it, and sent into every agent run in it.
@@ -1533,7 +1534,7 @@ function App() {
     const sessionId = currentSessionIdRef.current;
     claimAgentTab(sessionId);
     setAgentRunState(sessionId, { paused: false });
-    const agentHistory = history.filter((m): m is AgentHistoryMessage => m.role !== 'mode');
+    const agentHistory = history.filter((m): m is AgentHistoryMessage => m.role !== 'mode' && m.role !== 'view');
     window.api?.runAgentInstruction({ sessionId, text, history: agentHistory, notes: agentNotes });
   }
 
@@ -1723,6 +1724,17 @@ function App() {
         ? `Noticed repeated actions (${info.count}/${info.limit}) — adjusting approach: "${info.refinedPrompt}"`
         : `Noticed repeated actions (${info.count}/${info.limit}) on: "${info.task}"`;
       updateSessionMessages(sessionId, prev => [...prev, { role: 'supervisor', text }]);
+    });
+    return () => cleanup?.();
+  }, []);
+
+  useEffect(() => {
+    const cleanup = window.api?.onAgentMode((_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => {
+      updateSessionMessages(sessionId, prev => {
+        // A run starts by announcing its mode; don't repeat it if nothing happened since the same line.
+        const last = prev[prev.length - 1];
+        return last?.role === 'view' && last.text === mode ? prev : [...prev, { role: 'view', text: mode }];
+      });
     });
     return () => cleanup?.();
   }, []);
@@ -3709,6 +3721,19 @@ function App() {
                           <div key={i} className="chat-mode-switch" role="separator">
                             <span className="material-symbols-outlined">{toAgent ? 'smart_toy' : 'chat_bubble'}</span>
                             Switched to {toAgent ? 'Agent' : 'Chat'}
+                          </div>
+                        );
+                      }
+                      if (msg.role === 'view') {
+                        const view = msg.text === 'visual'
+                          ? { icon: 'visibility', label: 'Viewing screenshots', title: 'The agent sees a labelled screenshot every step' }
+                          : msg.text === 'screenshot'
+                            ? { icon: 'photo_camera', label: 'Taking a screenshot', title: 'The agent asked to see the page once' }
+                            : { icon: 'code', label: 'Reading the page (DOM)', title: 'The agent reads a text snapshot of the page, no screenshots' };
+                        return (
+                          <div key={i} className={`chat-view-switch chat-view-switch-${msg.text}`} role="separator" title={view.title}>
+                            <span className="material-symbols-outlined">{view.icon}</span>
+                            {view.label}
                           </div>
                         );
                       }

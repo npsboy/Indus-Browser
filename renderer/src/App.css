@@ -1334,6 +1334,41 @@
   font-size: 14px;
 }
 
+/* Lighter divider for how the agent sees the page (DOM snapshot / screenshots): dashed, smaller, tinted */
+.chat-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0;
+  color: #7c8db5;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.chat-view-switch::before,
+.chat-view-switch::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed #3a4256;
+}
+
+.chat-view-switch .material-symbols-outlined {
+  font-size: 12px;
+}
+
+.chat-view-switch-visual,
+.chat-view-switch-screenshot {
+  color: #b59a6c;
+}
+
+.chat-view-switch-visual::before,
+.chat-view-switch-visual::after,
+.chat-view-switch-screenshot::before,
+.chat-view-switch-screenshot::after {
+  border-top-color: #4d4434;
+}
+
 /* Agent warning message */
 .chat-message-warning {
   justify-content: flex-start;

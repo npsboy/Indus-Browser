@@ -1,6 +1,6 @@
 /**
- * Tool schemas for label targeting mode: elements are picked by the number label
- * drawn on them in the screenshot (one per interactive element).
+ * Tool schemas for label targeting mode: elements are picked by their number label
+ * (one per interactive element), listed in the page snapshot and drawn on the screenshot.
  */
 
 /** Shared by every action tool: saved to the notepad as part of the action, at no extra step. */
@@ -14,7 +14,7 @@ export const LABEL_MODE_TOOLS = [
         type: "function",
         function: {
             name: "click",
-            description: "Click an interactive element, identified by the number label drawn on it in the screenshot.",
+            description: "Click an interactive element, identified by its number label (from the page snapshot or the screenshot).",
             parameters: {
                 type: "object",
                 properties: {
@@ -41,6 +41,70 @@ export const LABEL_MODE_TOOLS = [
                     note: NOTE_PARAM,
                 },
                 required: ["text"]
+            }
+        }
+    },
+    {
+        type: "function",
+        function: {
+            name: "fill",
+            description: "Put text into a text field (input, textarea or editable area), identified by its label, replacing what's in it. No need to click the field first. Use `type` instead for games, canvases or widgets that need real keystrokes.",
+            parameters: {
+                type: "object",
+                properties: {
+                    label: { type: "string", description: "The number label of the field." },
+                    text: { type: "string", description: "The text to put in the field." },
+                    press_enter: { type: "boolean", description: "Press Enter afterwards, e.g. to submit a search. Defaults to false." },
+                    explanation: { type: "string", description: "one tiny sentence describing what you filled in." },
+                    note: NOTE_PARAM,
+                },
+                required: ["label", "text"]
+            }
+        }
+    },
+    {
+        type: "function",
+        function: {
+            name: "select_option",
+            description: "Choose an option in a native dropdown (`select` element), identified by its label, by the option's text. For custom dropdowns, click to open them and click the option instead.",
+            parameters: {
+                type: "object",
+                properties: {
+                    label: { type: "string", description: "The number label of the dropdown." },
+                    option: { type: "string", description: "The visible text (or value) of the option to choose." },
+                    explanation: { type: "string", description: "one tiny sentence describing what you chose." },
+                    note: NOTE_PARAM,
+                },
+                required: ["label", "option"]
+            }
+        }
+    },
+    {
+        type: "function",
+        function: {
+            name: "request_screenshot",
+            description: "Get a labelled screenshot of the page with your next step (once). Use it when layout, images, colours or positions matter, or when the page snapshot doesn't explain what's going on.",
+            parameters: {
+                type: "object",
+                properties: {
+                    explanation: { type: "string", description: "one tiny sentence describing what you need to see." },
+                },
+                required: []
+            }
+        }
+    },
+    {
+        type: "function",
+        function: {
+            name: "set_mode",
+            description: "Switch how you see the page. \"dom\" (default, fast): a text snapshot of the page each step. \"visual\": a labelled screenshot every step, for canvas/game/map pages or very visual layouts. Switch back to \"dom\" once you no longer need to see the page.",
+            parameters: {
+                type: "object",
+                properties: {
+                    mode: { type: "string", enum: ["dom", "visual"], description: "The mode to switch to." },
+                    explanation: { type: "string", description: "one tiny sentence describing why you are switching." },
+                },
+                required: ["mode"]
             }
         }
     },

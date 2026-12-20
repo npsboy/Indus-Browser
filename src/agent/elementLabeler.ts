@@ -865,6 +865,193 @@ export async function confirmLabeledClick(labels: LabelMap, label: string): Prom
     return reached === true;
 }
 
+/** A run of visible, non-interactive text (DOM mode's stand-in for what the screenshot showed). Surface px. */
+export type TextBlock = { text: string; x: number; y: number; kind: "heading" | "dialog" | "alert" | "text" };
+
+/** Cap on the visible text sent per step, in characters. */
+const MAX_VISIBLE_TEXT_CHARS = 9000;
+
+/**
+ * Collects the visible text on screen, grouped by block element, skipping text inside the
+ * elements the last extraction labelled (that text is already in the element list). Main
+ * frame only. Call right after extractInteractiveElements, with the same region.
+ */
+export async function extractVisibleText(wc: Electron.WebContents, region: SurfaceRegion): Promise<TextBlock[]> {
+    const scale = region ? 1 : wc.getZoomFactor();
+    const viewport = await runInFrame<{ w: number; h: number }>(wc.mainFrame, "({ w: window.innerWidth, h: window.innerHeight })");
+    if (!viewport) return [];
+    const r = region ?? { x: 0, y: 0, w: viewport.w, h: viewport.h };
+    const clip = { left: Math.max(0, r.x), top: Math.max(0, r.y), right: Math.min(viewport.w, r.x + r.w), bottom: Math.min(viewport.h, r.y + r.h) };
+    const blocks = await runInFrame<TextBlock[]>(wc.mainFrame, `
+        (() => {
+            const CLIP = ${JSON.stringify(clip)};
+            const MAX_CHARS = ${MAX_VISIBLE_TEXT_CHARS};
+            if (!document.body) return [];
+            const labelled = new Set(window.__indusAgentEls || []);
+            const inLabelled = (el) => {
+                for (let e = el, hops = 0; e && hops < 12; e = e.parentElement, hops++) if (labelled.has(e)) return true;
+                return false;
+            };
+            const displayCache = new Map();
+            const display = (el) => {
+                let d = displayCache.get(el);
+                if (d === undefined) { d = getComputedStyle(el).display; displayCache.set(el, d); }
+                return d;
+            };
+            // Nearest ancestor that isn't inline: the unit text is grouped by.
+            const blockOf = (el) => {
+                for (let e = el, hops = 0; e && hops < 15; e = e.parentElement, hops++) {
+                    const d = display(e);
+                    if (d !== 'contents' && !d.startsWith('inline')) return e;
+                }
+                return el;
+            };
+            const kindOf = (b) => {
+                if (/^H[1-6]$/.test(b.tagName) || b.getAttribute('role') === 'heading') return 'heading';
+                if (b.closest('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return 'dialog';
+                if (b.closest('[role="alert"], [role="status"], [aria-live="assertive"], [aria-live="polite"]')) return 'alert';
+                return 'text';
+            };
+            const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+                acceptNode: (n) => {
+                    const p = n.parentElement;
+                    if (!p || SKIP.has(p.tagName) || !n.textContent.trim()) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_ACCEPT;
+                },
+            });
+            const range = document.createRange();
+            const byBlock = new Map();
+            const out = [];
+            let total = 0;
+            for (let n = walker.nextNode(); n && total < MAX_CHARS; n = walker.nextNode()) {
+                const p = n.parentElement;
+                if (inLabelled(p)) continue;
+                range.selectNodeContents(n);
+                const rect = range.getBoundingClientRect();
+                if (rect.width < 1 || rect.height < 1) continue;
+                if (rect.right <= CLIP.left || rect.bottom <= CLIP.top || rect.left >= CLIP.right || rect.top >= CLIP.bottom) continue;
+                const cs = getComputedStyle(p);
+                if (cs.visibility !== 'visible' || parseFloat(cs.opacity) === 0) continue;
+                const text = n.textContent.replace(/\\s+/g, ' ').trim();
+                const block = blockOf(p);
+                let entry = byBlock.get(block);
+                if (!entry) {
+                    entry = { text: '', x: rect.left, y: rect.top, kind: kindOf(block) };
+                    byBlock.set(block, entry);
+                    out.push(entry);
+                }
+                entry.text += (entry.text ? ' ' : '') + text;
+                total += text.length + 1;
+            }
+            return out.map(e => ({ ...e, text: e.text.length > 300 ? e.text.slice(0, 299) + '…' : e.text }));
+        })()
+    `);
+    if (!Array.isArray(blocks)) return [];
+    return blocks.map(b => ({ ...b, x: Math.round((b.x - r.x) * scale), y: Math.round((b.y - r.y) * scale) }));
+}
+
+/**
+ * DOM mode's page snapshot: labelled elements and visible text merged into one top-to-bottom,
+ * left-to-right outline, so the model gets the page's layout without a screenshot.
+ */
+export function formatDomSnapshot(elements: LabeledElement[], blocks: TextBlock[]): string {
+    if (elements.length === 0 && blocks.length === 0) return "Nothing visible was found on the current screen (it may still be loading, or be a canvas/image/video).";
+    // Rows of ~10px, so items on the same visual line keep their left-to-right order.
+    const rows = (y: number) => Math.round(y / 10);
+    const items = [
+        ...elements.map(e => ({ y: e.y, x: e.x, line: `[${e.label}] ${e.description}` })),
+        ...blocks.map(b => ({
+            y: b.y, x: b.x,
+            line: b.kind === "heading" ? `# ${b.text}` : b.kind === "dialog" ? `(dialog) ${b.text}` : b.kind === "alert" ? `(alert) ${b.text}` : b.text,
+        })),
+    ];
+    items.sort((a, b) => rows(a.y) - rows(b.y) || a.x - b.x);
+    return items.map(i => i.line).join("\n");
+}
+
+/**
+ * Puts `text` into a labelled text field straight through the DOM: the field's content is
+ * replaced and input/change events fire, so framework-controlled inputs (React, Vue) see it.
+ * Works on <input>, <textarea>, contenteditable, and on a <label> or wrapper holding one.
+ * Returns the result shown to the model.
+ */
+export async function fillLabeledElement(labels: LabelMap, label: string, text: string): Promise<string> {
+    const entry = labels.get(label);
+    if (!entry) return `failed: no element with label ${label}`;
+    const result = await runInFrame<{ ok: boolean; value?: string; error?: string }>(entry.frame, `
+        (() => {
+            const el = (window.__indusAgentEls || [])[${entry.index}];
+            if (!el || !el.isConnected) return { ok: false, error: 'the element is gone (the page changed)' };
+            const text = ${JSON.stringify(text)};
+            const isField = (n) => n && (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.isContentEditable);
+            let target = el;
+            if (!isField(target) && target.control) target = target.control;
+            if (!isField(target)) target = target.querySelector && target.querySelector('input:not([type=hidden]), textarea, [contenteditable=""], [contenteditable="true"]');
+            if (!isField(target)) return { ok: false, error: 'not a text field; click it or use type instead' };
+            if (target.disabled || target.readOnly) return { ok: false, error: 'the field is disabled or read-only' };
+            const type = (target.getAttribute('type') || '').toLowerCase();
+            if (target.tagName === 'INPUT' && ['checkbox', 'radio', 'file', 'submit', 'button', 'image', 'reset', 'range', 'color'].includes(type)) {
+                return { ok: false, error: 'input[type=' + type + '] is not a text field; click it instead' };
+            }
+            target.focus({ preventScroll: false });
+            if (target.isContentEditable) {
+                const sel = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(target);
+                sel.removeAllRanges();
+                sel.addRange(range);
+                if (!document.execCommand('insertText', false, text)) target.textContent = text;
+                return { ok: true, value: (target.innerText || '').slice(0, 80) };
+            }
+            // The prototype's setter, not el.value = ..., so React's value tracker notices the change.
+            const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(target, text);
+            target.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+            target.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, value: String(target.value).slice(0, 80) };
+        })()
+    `);
+    if (!result) return "failed: couldn't reach the page (it may be busy or navigating)";
+    if (!result.ok) return `failed: ${result.error}`;
+    return `field now contains "${result.value}"`;
+}
+
+/**
+ * Chooses an option of a labelled <select> (or of the <select> inside it) by its text or
+ * value, and fires input/change. Returns the result shown to the model, listing the
+ * available options when none matched.
+ */
+export async function selectLabeledOption(labels: LabelMap, label: string, option: string): Promise<string> {
+    const entry = labels.get(label);
+    if (!entry) return `failed: no element with label ${label}`;
+    const result = await runInFrame<{ ok: boolean; value?: string; error?: string; options?: string[] }>(entry.frame, `
+        (() => {
+            const el = (window.__indusAgentEls || [])[${entry.index}];
+            if (!el || !el.isConnected) return { ok: false, error: 'the element is gone (the page changed)' };
+            const sel = el.tagName === 'SELECT' ? el
+                : el.tagName === 'OPTION' ? el.closest('select')
+                : (el.control && el.control.tagName === 'SELECT') ? el.control
+                : el.querySelector && el.querySelector('select');
+            if (!sel) return { ok: false, error: 'not a native dropdown (<select>); click it to open the list, then click the option' };
+            if (sel.disabled) return { ok: false, error: 'the dropdown is disabled' };
+            const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            const want = norm(${JSON.stringify(option)});
+            const opts = [...sel.options];
+            let idx = opts.findIndex(o => norm(o.text) === want || norm(o.value) === want);
+            if (idx < 0) idx = opts.findIndex(o => norm(o.text).includes(want));
+            if (idx < 0) return { ok: false, error: 'no option matches', options: opts.map(o => o.text.trim()).slice(0, 40) };
+            sel.selectedIndex = idx;
+            sel.dispatchEvent(new Event('input', { bubbles: true }));
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, value: opts[idx].text.trim() };
+        })()
+    `);
+    if (!result) return "failed: couldn't reach the page (it may be busy or navigating)";
+    if (!result.ok) return `failed: ${result.error}${result.options ? `. Options: ${result.options.map(o => JSON.stringify(o)).join(", ")}` : ""}`;
+    return `selected "${result.value}"`;
+}
+
 /** Text list sent alongside the screenshot so the model can match labels to elements. */
 export function formatElementList(elements: LabeledElement[]): string {
     if (elements.length === 0) return "No interactive elements were detected on the current screen.";

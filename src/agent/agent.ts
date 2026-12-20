@@ -6,8 +6,12 @@ import {
     confirmLabeledClick,
     drawElementLabels,
     extractInteractiveElements,
+    extractVisibleText,
+    fillLabeledElement,
+    formatDomSnapshot,
     formatElementList,
     resolveLabeledElementPoint,
+    selectLabeledOption,
     stopPageChangeWatch,
     waitForPageChange,
     type LabeledElement,
@@ -29,6 +33,15 @@ import { tmpdir } from "os";
  */
 type TargetingMode = "labels" | "grid";
 const TARGETING_MODE: TargetingMode = "labels";
+
+/**
+ * How the agent sees the page (label targeting only; grid mode always uses screenshots):
+ * - "dom":    a text snapshot of the page (labelled elements + visible text), no screenshot. Default.
+ * - "visual": a labelled screenshot every step, plus the element list.
+ * In DOM mode the agent can ask for a one-off screenshot (request_screenshot) or switch modes (set_mode).
+ */
+type ObservationMode = "dom" | "visual";
+const DEFAULT_OBSERVATION_MODE: ObservationMode = "dom";
 
 const agentPrompt = readFileSync(join(__dirname, TARGETING_MODE === "labels" ? "prompts/agent-prompt.md" : "prompts/agent-prompt-grid.md"), "utf-8");
 
@@ -292,7 +305,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    async function runSupervisor(mainTask: string, plan: AgentTaskPlan, currentTaskIndex: number, screenshot: string) {
+    async function runSupervisor(mainTask: string, plan: AgentTaskPlan, currentTaskIndex: number, screenshot: string | undefined) {
         throwIfStopped();
         const currentTask = plan.tasks[currentTaskIndex] ?? "";
         const recentActions = past_actions.slice(-15);
@@ -980,7 +993,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             : `got the whole ${what} (${totalWords} words); the text is shown in the next step only — note what you need`;
     }
 
-    async function GetAction(userPrompt:string, imageurl:string, currentUrl?: string, openTabs?: AgentTabInfo[], elements?: LabeledElement[], scrollPosition?: ScrollPosition, overallRequest?: string, screenNote?: string){
+    /** One line telling the agent which observation mode it's in and how to change it. Label mode only. */
+    function modeContext(hasImage: boolean): string {
+        if (TARGETING_MODE !== "labels") return "";
+        if (observationMode === "visual") return `\nMode: visual (labelled screenshot every step). Call set_mode "dom" to go back to the faster text snapshot once you don't need to see the page.`;
+        return hasImage
+            ? `\nMode: DOM. This step includes the screenshot you asked for (this time only).`
+            : `\nMode: DOM (text snapshot, no screenshot). Call request_screenshot to see the page once, or set_mode "visual" for a screenshot every step.`;
+    }
+
+    async function GetAction(userPrompt:string, imageurl:string, currentUrl?: string, openTabs?: AgentTabInfo[], elements?: LabeledElement[], scrollPosition?: ScrollPosition, overallRequest?: string, screenNote?: string, domText?: string){
         throwIfStopped();
         const formatActions = (from: number, to: number) => past_actions.slice(from, to).map((a, i) => `${from + i + 1}. ${JSON.stringify(a)}`).join("\n");
         const firstShownAction = Math.max(0, past_actions.length - MAX_PAST_ACTIONS_SHOWN);
@@ -998,9 +1020,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         if (firstRecentAction > firstShownAction) optional.older_actions = formatActions(firstShownAction, firstRecentAction);
 
         const screenContext = screenNote ? `\nNote: ${screenNote}` : "";
-        const elementsContext = elements
-            ? `\nInteractive elements on screen (label, element):\n${formatElementList(elements)}`
-            : "";
+        const elementsContext = domText !== undefined
+            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${domText}`
+            : elements
+                ? `\nInteractive elements on screen (label, element):\n${formatElementList(elements)}`
+                : "";
         await decideStepContext(userPrompt, currentUrl, optional);
         throwIfStopped();
         const sends = (id: ContextId) => optional[id] !== undefined && (pinnedContext.has(id) || !deciderContext || deciderContext.has(id));
@@ -1010,7 +1034,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const contextName = (id: ContextId) => id.replace(/_/g, " ");
         const attached = [
             imageurl && "screenshot",
-            elements && "elements",
+            domText !== undefined ? "page snapshot" : elements && "elements",
             past_actions.length > 0 && "past actions",
             agentNotes && "notepad",
             pageTextNextCall && "page text",
@@ -1029,7 +1053,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                     ...(past_actions.length > 0
                         ? [{ role: "system" as const, content: "Previous actions taken so far:\n" + actionsText }]
                         : []),
-                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${screenContext}${block("scroll_position")}${block("step_delay")}${block("open_tabs")}${elementsContext}${notesContext()}${tipsContext()}${pageTextNextCall}${withheldContextNote(withheld)}` }
+                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("step_delay")}${block("open_tabs")}${elementsContext}${notesContext()}${tipsContext()}${pageTextNextCall}${withheldContextNote(withheld)}` }
                 ], imageurl || undefined),
                 tools: TARGETING_MODE === "labels" ? LABEL_MODE_TOOLS : GRID_MODE_TOOLS,
                 // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
@@ -1181,7 +1205,61 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         elements: LabeledElement[];
         /** Told to the model when there's no (useful) screenshot this step. */
         note?: string;
+        /** DOM mode's text snapshot of the page, sent instead of a screenshot. */
+        domText?: string;
     };
+
+    /**
+     * DOM mode's observation: the labelled elements and the visible text, as text. No frame
+     * capture, so it's fast and works the same for a tab in the background.
+     */
+    async function takeDomSnapshot(): Promise<ScreenshotResult | null> {
+        const MAX_RETRIES = 8;
+        const RETRY_DELAY_MS = 750;
+        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+            if (attempt > 0) await sleepInterruptible(RETRY_DELAY_MS, 100);
+            const info = await getAgentSurfaceInfo();
+            if (info?.mode === "internal") {
+                currentLabels = new Map();
+                return {
+                    base64: "", w: 0, h: 0, winW: 0, winH: 0, elements: [],
+                    note: `Your tab is showing a browser page (${info.url}) that you can't see or use. Use navigate to open a website in it.`,
+                };
+            }
+            const surface = await getAgentSurface();
+            if (!surface) {
+                console.warn(`takeDomSnapshot: no agent surface (attempt ${attempt + 1}/${MAX_RETRIES})`);
+                continue;
+            }
+            const region = surface.kind === "renderer" ? { x: surface.x, y: surface.y, w: surface.w, h: surface.h } : null;
+            const extraction = await extractInteractiveElements(surface.wc, region);
+            currentLabels = extraction.labels;
+            const blocks = await extractVisibleText(surface.wc, region);
+            return {
+                base64: "", w: 0, h: 0,
+                winW: Math.round(extraction.surfaceW), winH: Math.round(extraction.surfaceH),
+                elements: extraction.elements,
+                domText: formatDomSnapshot(extraction.elements, blocks),
+            };
+        }
+        console.error("takeDomSnapshot: no agent surface after retries");
+        return null;
+    }
+
+    /**
+     * The supervisor and progress check judge from a screenshot, and in DOM mode the last step
+     * usually had none, so take one now. They run rarely, so the cost is small.
+     */
+    async function screenshotForReview(existing: string | undefined): Promise<string | undefined> {
+        if (existing) return existing;
+        try {
+            return (await takeScreenshot())?.base64 || undefined;
+        } catch (e) {
+            if (e instanceof AgentStoppedError || e instanceof AgentPausedError) throw e;
+            console.warn("Screenshot for the supervisor failed; it will judge without one:", e);
+            return undefined;
+        }
+    }
 
     async function takeScreenshot(): Promise<ScreenshotResult | null> {
         // Capture only the webview content so all coordinates are webview-relative.
@@ -1488,10 +1566,22 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return { x: targetX, y: targetY };
     }
 
-    async function executeCommand(cmd: any): Promise<void> {
+    /** Runs a browser command. Returns a result to show the model, for commands that have one. */
+    async function executeCommand(cmd: any): Promise<string | undefined> {
         throwIfStopped();
 
-        if (cmd.type === "agent:new-tab") {
+        if (cmd.type === "agent:fill") {
+            // Straight through the DOM: no focus or native input needed, so it works in a background tab too.
+            const result = await fillLabeledElement(currentLabels, cmd.label, cmd.text);
+            if (cmd.pressEnter && !result.startsWith("failed")) {
+                await sleepInterruptible(150, 50);
+                await executeCommand({ type: "agent:keypress", key: "Enter" });
+                return `${result}; pressed Enter`;
+            }
+            return result;
+        } else if (cmd.type === "agent:select") {
+            return selectLabeledOption(currentLabels, cmd.label, cmd.option);
+        } else if (cmd.type === "agent:new-tab") {
             await tabs.openTab(cmd.url || "about:blank");
         } else if (cmd.type === "agent:click") {
             const webviewInfo = await getAgentSurface();
@@ -1840,6 +1930,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             cmd = { type: "agent:get_context", item: String(tool_arguments.item ?? "") };
         } else if (tool.name === "change_step_delay") {
             cmd = { type: "agent:change_step_delay", seconds: tool_arguments.seconds, reason: typeof tool_arguments.reason === "string" ? tool_arguments.reason.trim() : "" };
+        } else if (tool.name === "request_screenshot") {
+            cmd = { type: "agent:request_screenshot" };
+        } else if (tool.name === "set_mode") {
+            cmd = { type: "agent:set_mode", mode: String(tool_arguments.mode ?? "").trim().toLowerCase() };
         }
         return cmd;
     }
@@ -1867,6 +1961,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 return { type: "agent:invalid", reason: `failed: no element with label ${JSON.stringify(tool_arguments.label)} on the current screen` };
             }
             return { type: "agent:click", label: el.label, x: el.cx, y: el.cy, clickCount: tool_arguments.click_count ?? 1, element: el.description };
+        }
+        if (tool.name === "fill" || tool.name === "select_option") {
+            const el = findElement(tool_arguments.label);
+            if (!el) {
+                return { type: "agent:invalid", reason: `failed: no element with label ${JSON.stringify(tool_arguments.label)} on the current screen` };
+            }
+            return tool.name === "fill"
+                ? { type: "agent:fill", label: el.label, text: String(tool_arguments.text ?? ""), pressEnter: tool_arguments.press_enter === true || tool_arguments.press_enter === "true", element: el.description }
+                : { type: "agent:select", label: el.label, option: String(tool_arguments.option ?? ""), element: el.description };
         }
         if (tool.name === "scroll") {
             let anchor = { x: Math.round(winW / 2), y: Math.round(winH / 2) };
@@ -1898,6 +2001,17 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     let lastCursorPos: { x: number; y: number } | null = null;
     /** Labels from this agent's latest screenshot. */
     let currentLabels: LabelMap = new Map();
+    /** How the agent sees the page; see ObservationMode. Reset at the start of each run. */
+    let observationMode: ObservationMode = DEFAULT_OBSERVATION_MODE;
+    /** Set by request_screenshot: the next agent call gets a screenshot even in DOM mode. */
+    let screenshotNextCall = false;
+
+    /** Sets the mode and tells the sidebar, which shows each switch (and the mode a run starts in) as a line. */
+    function setObservationMode(mode: ObservationMode): void {
+        observationMode = mode;
+        // Grid targeting always works from screenshots.
+        emit("agent:mode", TARGETING_MODE === "labels" ? mode : "visual");
+    }
 
     let agentStopped = false;
     let agentPaused = false;
@@ -2120,6 +2234,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         setAgentNotes(resumeState.notes ?? "");
         showFullNotesNextCall = false;
         pageTextNextCall = "";
+        setObservationMode(DEFAULT_OBSERVATION_MODE);
+        screenshotNextCall = false;
 
         try {
             agentStopped = false;
@@ -2209,7 +2325,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             console.error(`Agent exceeded step/time budget for task: "${currentTask}"`);
                             // Before giving up, ask the supervisor whether the agent is still progressing.
                             const progress = budgetExtensions < MAX_BUDGET_EXTENSIONS_PER_TASK
-                                ? await checkProgress(instruction, plan, currentTaskIndex, lastScreenshot)
+                                ? await checkProgress(instruction, plan, currentTaskIndex, await screenshotForReview(lastScreenshot))
                                 : null;
                             if (progress?.progressing) {
                                 budgetExtensions++;
@@ -2227,19 +2343,22 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
                         throwIfStopped();
 
-                        let screenshotResult = await takeScreenshot();
+                        // DOM mode sends a text snapshot; a screenshot only in visual mode or when the agent asked for one.
+                        const wantsImage = TARGETING_MODE !== "labels" || observationMode === "visual" || screenshotNextCall;
+                        const observe = wantsImage ? takeScreenshot : takeDomSnapshot;
+                        let screenshotResult = await observe();
                         if (!screenshotResult) {
                             // Give the webview one more chance — wait an extra second and retry once.
-                            console.warn("Failed to take screenshot, waiting 2s before one final retry...");
+                            console.warn("Failed to observe the page, waiting 2s before one final retry...");
                             await sleepInterruptible(2000, 100);
-                            screenshotResult = await takeScreenshot();
+                            screenshotResult = await observe();
                         }
                         if (!screenshotResult) {
-                            console.error("Failed to take screenshot after all retries. Aborting agent loop.");
-                            throw new Error("Failed to take screenshot after all retries.");
+                            console.error("Failed to observe the page after all retries. Aborting agent loop.");
+                            throw new Error("Failed to observe the page after all retries.");
                         }
-                        const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote } = screenshotResult;
-                        lastScreenshot = screenshot;
+                        const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote, domText } = screenshotResult;
+                        lastScreenshot = screenshot || undefined;
 
                         throwIfStopped();
 
@@ -2250,9 +2369,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
                         trackOwnTab(openTabs);
                         const scrollBefore = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
-                        const response = await GetAction(promptToUse, screenshot, currentUrl, openTabs, TARGETING_MODE === "labels" ? elements : undefined, scrollBefore, promptToUse !== instruction ? instruction : undefined, screenNote);
+                        const response = await GetAction(promptToUse, screenshot, currentUrl, openTabs, TARGETING_MODE === "labels" ? elements : undefined, scrollBefore, promptToUse !== instruction ? instruction : undefined, screenNote, domText);
                         showFullNotesNextCall = false;
                         pageTextNextCall = "";
+                        screenshotNextCall = false;
                         throwIfStopped();
                         if (!response) {
                             throw new Error("Agent action endpoint returned no response.");
@@ -2424,15 +2544,41 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             continue;
                         }
 
+                        if (cmd.type === "agent:request_screenshot" || cmd.type === "agent:set_mode") {
+                            // Only changes how the next step sees the page, so like get_tips it skips the
+                            // browser action, the repetition check and the DOM wait.
+                            let modeResult: string;
+                            if (cmd.type === "agent:request_screenshot") {
+                                screenshotNextCall = true;
+                                // The sidebar shows the one-off screenshot like a mode switch.
+                                if (observationMode !== "visual") emit("agent:mode", "screenshot");
+                                modeResult = observationMode === "visual"
+                                    ? "you're in visual mode, so every step already has a screenshot"
+                                    : "your next step includes a screenshot (this time only)";
+                            } else if (cmd.mode === "dom" || cmd.mode === "visual") {
+                                setObservationMode(cmd.mode);
+                                modeResult = cmd.mode === "visual"
+                                    ? "visual mode: every step now has a labelled screenshot"
+                                    : "DOM mode: steps now have a text snapshot of the page, no screenshot";
+                            } else {
+                                modeResult = `failed: unknown mode ${JSON.stringify(cmd.mode)}; use "dom" or "visual"`;
+                            }
+                            console.log(`[Agent] ${tool.name}: ${modeResult}`);
+                            const modeExplanation = tool_arguments.explanation || (cmd.type === "agent:request_screenshot" ? "Asked to see the page." : "Changed how I see the page.");
+                            past_actions.push({ tool: tool.name, parameters: cmd.type === "agent:set_mode" ? { mode: cmd.mode } : {}, explanation: modeExplanation, result: modeResult });
+                            emit("agent:action", modeExplanation);
+                            continue;
+                        }
+
                         throwIfStopped();
 
                         console.log("Executing command:", cmd);
-                        await executeCommand(cmd);
+                        // fill / select_option report what the field now holds, so the agent can check without a screenshot.
+                        let actionResult: string | undefined = await executeCommand(cmd);
                         throwIfStopped();
 
                         // After a click, capture what element is now focused so the LLM
                         // can confirm the click landed on a search/input box and won't re-click it.
-                        let actionResult: string | undefined;
                         if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
                             // Report where the scroll ended up (keys like PageDown/Space/End scroll too),
                             // so the agent knows what it has already looked at.
@@ -2519,7 +2665,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                                     continue;
                                 }
                                 throwIfStopped();
-                                const supervisorResponse = await runSupervisor(instruction, plan, currentTaskIndex, screenshot);
+                                const supervisorResponse = await runSupervisor(instruction, plan, currentTaskIndex, await screenshotForReview(screenshot || undefined));
                                 applyNotesEdits(supervisorResponse?.notes_edits, "supervisor");
                                 if (supervisorResponse?.abnormal_repetition) {
                                     console.log("Supervisor detected abnormal repetition.");

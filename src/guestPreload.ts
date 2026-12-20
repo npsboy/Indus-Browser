@@ -5,8 +5,10 @@ import { contextBridge, ipcRenderer } from "electron";
 // Global Privacy Control: the Sec-GPC header is added by main (privacy.ts);
 // pages that check from script read navigator.globalPrivacyControl instead.
 // Defined synchronously so it is in place before any page script runs.
+// Top frame only: a blocking sendSync in every iframe (ad frames, embeds) stalls
+// each frame's startup on a round trip to the busy main process.
 try {
-  const flags: { gpc: boolean } = ipcRenderer.sendSync("shields:page-flags", location.href);
+  const flags: { gpc: boolean } = window === window.top ? ipcRenderer.sendSync("shields:page-flags", location.href) : { gpc: false };
   if (flags?.gpc) {
     contextBridge.executeInMainWorld({
       func: () => {
