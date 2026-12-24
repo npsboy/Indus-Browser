@@ -32,10 +32,14 @@ const FREE_TOOLS = new Set(["write_notes", "read_notes", "view"]);
 const WAIT_TOOLS = new Set(["wait", "read_page"]);
 const END_TOOLS = new Set(["final_answer", "warn"]);
 
-/** By tool name, so unknown tools and calls with invalid arguments are classed too (as "page"). */
-export function classifyCall(toolName: string | undefined): CallClass {
+/**
+ * By tool name, so unknown tools and calls with invalid arguments are classed too (unknown
+ * ones as "page"). `usable` false (the call is a mistake): an end tool is then a "page" call,
+ * a mistake reported back that stops the batch, not the end of the task.
+ */
+export function classifyCall(toolName: string | undefined, usable = true): CallClass {
     if (!toolName) return "page";
-    if (END_TOOLS.has(toolName)) return "end";
+    if (END_TOOLS.has(toolName)) return usable ? "end" : "page";
     if (FREE_TOOLS.has(toolName)) return "free";
     if (WAIT_TOOLS.has(toolName)) return "wait";
     return "page";
@@ -116,11 +120,14 @@ export type BatchOptions<C> = {
     name(call: C): string;
     /** Runs one call (never an end call). Throwing (Stop / Pause) abandons the batch. */
     run(call: C, index: number): Promise<CallOutcome>;
+    /** Told about each entry as soon as it is decided, in order (so a batch abandoned midway still has its entries recorded). */
+    onEntry?(entry: BatchEntry<C>): void;
 };
 
 /** Runs `calls` in order under the batch rules (see the file comment). */
 export async function runBatch<C>(calls: readonly C[], options: BatchOptions<C>): Promise<BatchResult<C>> {
     const entries: BatchEntry<C>[] = [];
+    const add = (entry: BatchEntry<C>) => { entries.push(entry); options.onEntry?.(entry); };
     let failedCall: string | null = null;
     let pageChange: string | null = null;
     let end: { call: C; index: number } | null = null;
@@ -130,16 +137,16 @@ export async function runBatch<C>(calls: readonly C[], options: BatchOptions<C>)
         const cls = options.classify(call);
         const skip = skipReason(cls, { failedCall, pageChange, endedBy: end ? options.name(end.call) : null });
         if (skip !== null) {
-            entries.push({ call, index, status: "not_run", result: skip });
+            add({ call, index, status: "not_run", result: skip });
             continue;
         }
         if (cls === "end") {
             end = { call, index };
-            entries.push({ call, index, status: "end", result: "" });
+            add({ call, index, status: "end", result: "" });
             continue;
         }
         const outcome = await options.run(call, index);
-        entries.push({ call, index, status: outcome.failed ? "failed" : "ran", result: outcome.result });
+        add({ call, index, status: outcome.failed ? "failed" : "ran", result: outcome.result });
         if (outcome.failed) {
             if (cls !== "free") {
                 if (!failedCall) failedCall = options.name(call);

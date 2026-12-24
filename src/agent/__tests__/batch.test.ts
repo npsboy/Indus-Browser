@@ -30,6 +30,9 @@ test("classifies tools: free, wait, end and page calls", () => {
     }
     // A mistake with no tool name (no call, bad JSON) is a page call: it stops the batch.
     assert.equal(classifyCall(undefined), "page");
+    // So is an end tool with unusable arguments (e.g. final_answer without an answer): reported, not the end.
+    assert.equal(classifyCall("final_answer", false), "page");
+    assert.equal(classifyCall("write_notes", false), "free");
 });
 
 test("all calls run, in order, when nothing fails or changes the page", async () => {
@@ -146,4 +149,18 @@ test("isFailureResult reads failed / not run / denied results", () => {
     assert.equal(isFailureResult("focused: input[type=search]"), false);
     assert.equal(isFailureResult("field now contains \"failed\""), false);
     assert.equal(isFailureResult(undefined), false);
+});
+
+test("onEntry hears every entry in order, also when the batch is abandoned midway (Pause)", async () => {
+    const heard: string[] = [];
+    await assert.rejects(runBatch([{ tool: "fill" }, { tool: "click", pageChange: "the page navigated" }, { tool: "click" }, { tool: "write_notes" }, { tool: "wait" }], {
+        classify: c => classifyCall(c.tool),
+        name: c => c.tool,
+        run: async (c: FakeCall, index) => {
+            if (index === 4) throw new Error("paused");
+            return { result: "ok", failed: false, pageChange: c.pageChange ?? null };
+        },
+        onEntry: e => heard.push(`${e.index}:${e.status}`),
+    }), /paused/);
+    assert.deepEqual(heard, ["0:ran", "1:ran", "2:not_run", "3:ran"]);
 });

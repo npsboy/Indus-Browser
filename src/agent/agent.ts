@@ -12,7 +12,10 @@ import {
     GRID_MODE_REGISTRY, LABEL_MODE_REGISTRY,
     type ActionCommand, type CallOutcome, type MetaCommand, type ReadNotesCommand, type WriteNotesCommand,
 } from "./tools";
-import { classifyCall, detectPageChange, isFailureResult, runBatch, type CallOutcome as BatchCallOutcome, type PageState } from "./batch";
+import {
+    classifyCall, detectPageChange, isFailureResult, runBatch,
+    type CallClass, type CallOutcome as BatchCallOutcome, type PageState,
+} from "./batch";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
@@ -1362,6 +1365,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     const turnCallToolName = (c: TurnCall): string | undefined => c.parsed.status === "mistake" ? c.parsed.toolName : c.parsed.tool.name;
 
+    /** The call's class in the batch (batch.ts). An end tool with unusable arguments is a mistake to report, not the end of the task. */
+    const classifyTurnCall = (c: TurnCall): CallClass => classifyCall(turnCallToolName(c), c.parsed.status === "ok");
+
     /** Where the agent is and how much its page has changed so far; read before and after each call. */
     async function readPageState(): Promise<PageState> {
         const surface = await getAgentSurface();
@@ -1708,29 +1714,30 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
                         // Run the calls under the batch rules (batch.ts): stop after a failure or a page
                         // change; every action passes the approval gate on its own (executor).
+                        // One past-actions entry per call, in order, recorded as each call finishes (so a
+                        // Pause mid-batch keeps them): what ran with its result, and what wasn't run with
+                        // the reason, so the model sees what happened. The call id is kept for the native
+                        // transcript (PLAN.md 2.1).
                         const recorded = new Map<number, PastAction>();
                         let lastPageAction: PastAction | undefined;
                         const batch = await runBatch(turnCalls, {
-                            classify: c => classifyCall(turnCallToolName(c)),
+                            classify: classifyTurnCall,
                             name: c => turnCallToolName(c) ?? "an invalid call",
                             run: (c, index) => runTurnCall(c, (action, isPageAction) => {
                                 recorded.set(index, action);
                                 if (isPageAction) lastPageAction = action;
                             }),
+                            onEntry: entry => {
+                                if (entry.status === "end") return;
+                                const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
+                                action.callId = entry.call.id; // The same object: the loop check looks for it by identity.
+                                past_actions.push(action);
+                            },
                         });
                         throwIfStopped();
                         if (batch.failed || batch.pageChange) {
                             const skipped = batch.entries.filter(e => e.status === "not_run").length;
                             if (skipped > 0) console.log(`[Agent] Batch stopped (${batch.pageChange ?? "a call failed"}); ${skipped} call(s) not run.`);
-                        }
-                        // One past-actions entry per call, in order: what ran with its result, and what
-                        // wasn't run with the reason, so the model sees what happened. The call id is kept
-                        // for the native transcript (PLAN.md 2.1).
-                        for (const entry of batch.entries) {
-                            if (entry.status === "end") continue;
-                            const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
-                            action.callId = entry.call.id; // The same object: the loop check looks for it by identity.
-                            past_actions.push(action);
                         }
 
                         if (batch.end) {
