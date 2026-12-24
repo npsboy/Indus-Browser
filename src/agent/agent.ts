@@ -18,7 +18,7 @@ import {
     type LabelMap,
     type ResolvedLabelPoint,
 } from "./elementLabeler";
-import { pressKeyInBackground, scrollInBackground, typeInBackground } from "./backgroundInput";
+import { focusedOnTextField, pressKeyInBackground, scrollInBackground, typeInBackground } from "./backgroundInput";
 import { GRID_MODE_TOOLS } from "./gridTools";
 import { LABEL_MODE_TOOLS } from "./labelTools";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
@@ -1754,7 +1754,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             if (!webviewInfo.foreground) {
                 await typeInBackground(webviewInfo.wc, cmd.text, throwIfStopped);
                 if (cmd.pressEnter) {
-                    await sleepInterruptible(150, 50);
+                    await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
                     await pressKeyInBackground(webviewInfo.wc, "Enter");
                 }
                 return;
@@ -1763,33 +1763,40 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             getMainWindow()?.focus();
             webviewInfo.wc.focus();
 
-            // Send each character as a full keyDown → insertText → keyUp sequence.
-            // - keyDown/keyUp fire the keyboard events that game/canvas sites (e.g. Wordle)
-            //   listen to on document/window — insertText() alone is invisible to them.
-            // - insertText() fires the native `input` event that React-controlled inputs
-            //   require to update their state.
-            // Together this covers both cases without double-typing.
             const KEY_CODE_MAP: Record<string, string> = {
                 '\n': 'Return', '\r': 'Return', '\t': 'Tab', ' ': 'Space',
                 '\b': 'Backspace',
             };
-            const shouldInsertText = (char: string) => !['\n', '\r', '\t', '\b'].includes(char);
-            for (const char of cmd.text) {
-                throwIfStopped();
-                const keyCode = KEY_CODE_MAP[char] ?? char;
-                webviewInfo.wc.sendInputEvent({ type: 'keyDown', keyCode } as any);
-                if (shouldInsertText(char)) {
-                    // insertText for printable characters (including space) so controlled
-                    // inputs and contenteditable targets receive text updates.
-                    await webviewInfo.wc.insertText(char);
+            const text = String(cmd.text ?? "");
+            const hasControlChars = /[\n\r\t\b]/.test(text);
+            if (text && !hasControlChars && await focusedOnTextField(webviewInfo.wc)) {
+                // A text field (input, textarea, contenteditable): the whole string in one
+                // insertText, which fires the `input` event React-controlled inputs and
+                // autocomplete widgets listen to. Then one key release for widgets that
+                // react to keyup instead.
+                await webviewInfo.wc.insertText(text);
+                const lastChar = [...text].pop() ?? "";
+                webviewInfo.wc.sendInputEvent({ type: 'keyUp', keyCode: KEY_CODE_MAP[lastChar] ?? lastChar } as any);
+            } else {
+                // Not a text field (a game or canvas listening for keys, e.g. Wordle), or text
+                // with Enter/Tab in it: each character as keyDown → insertText → keyUp.
+                // - keyDown/keyUp fire the keyboard events those sites listen to on
+                //   document/window; insertText() alone is invisible to them.
+                // - insertText() fires the native `input` event controlled inputs need.
+                const shouldInsertText = (char: string) => !['\n', '\r', '\t', '\b'].includes(char);
+                for (const char of text) {
+                    throwIfStopped();
+                    const keyCode = KEY_CODE_MAP[char] ?? char;
+                    webviewInfo.wc.sendInputEvent({ type: 'keyDown', keyCode } as any);
+                    if (shouldInsertText(char)) await webviewInfo.wc.insertText(char);
+                    webviewInfo.wc.sendInputEvent({ type: 'keyUp', keyCode } as any);
+                    // A tiny yield so rapid key events aren't dropped.
+                    await sleepInterruptible(KEY_GAP_MS, KEY_GAP_MS);
                 }
-                webviewInfo.wc.sendInputEvent({ type: 'keyUp', keyCode } as any);
-                // Small inter-character delay so rapid keydown events aren't dropped.
-                await sleepInterruptible(30, 10);
             }
             if (cmd.pressEnter) {
                 // Let input handlers (autocomplete, validation) catch up before submitting.
-                await sleepInterruptible(150, 50);
+                await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
                 await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
             }
         } else if (cmd.type === "agent:navigate") {
