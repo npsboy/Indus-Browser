@@ -9,6 +9,13 @@ const NOTE_PARAM = {
     description: "Short log line saved to your notepad (your memory) as part of this action. Fill it in on nearly every action: what you saw, decided and why, what is done or already checked (e.g. \"Checked the whole cart: only AAA batteries + Oreos, nothing extra\"). Leave empty only if this step taught you nothing new.",
 };
 
+/** Shared by every page-changing action: the model flags actions it judges sensitive, so the approval gate can ask the user. */
+const RISK_PARAM = {
+    type: "boolean",
+    description: "Set true if this action may be sensitive or hard to undo: spending money, placing an order, sending a message or email, deleting something, changing account or security settings, or sharing personal data. The user may be asked to approve it first.",
+};
+
+
 export const GRID_MODE_TOOLS = [
     {
         type: "function",
@@ -23,6 +30,7 @@ export const GRID_MODE_TOOLS = [
                     click_count: { type: "string", description: "The number of times to click. Can be 1 for a single click, 2 for a double click, etc." },
                     explanation: { type: "string", description: "one tiny sentence describing what you just clicked." },
                     note: NOTE_PARAM,
+                    risk: RISK_PARAM,
                 },
                 required: ["x", "y"]
             }
@@ -40,6 +48,7 @@ export const GRID_MODE_TOOLS = [
                     press_enter: { type: "boolean", description: "Press Enter after typing, e.g. to submit a search. Defaults to false." },
                     explanation: { type: "string", description: "one tiny sentence describing what you just typed." },
                     note: NOTE_PARAM,
+                    risk: RISK_PARAM,
                 },
                 required: ["text"]
             }
@@ -56,6 +65,7 @@ export const GRID_MODE_TOOLS = [
                     key: { type: "string", description: "The key to press. Use special names for non-character keys, e.g. 'Enter', 'Tab', 'ArrowDown'." },
                     explanation: { type: "string", description: "one tiny sentence describing what you just did with the key press." },
                     note: NOTE_PARAM,
+                    risk: RISK_PARAM,
                 },
                 required: ["key"]
             }
@@ -73,6 +83,7 @@ export const GRID_MODE_TOOLS = [
                     new_tab: { type: "boolean", description: "Whether to open the URL in a new tab or not." },
                     explanation: { type: "string", description: "one tiny sentence describing why you are navigating there." },
                     note: NOTE_PARAM,
+                    risk: RISK_PARAM,
                 },
                 required: ["url"]
             }
@@ -110,6 +121,20 @@ export const GRID_MODE_TOOLS = [
                     note: NOTE_PARAM,
                 },
                 required: ["seconds"]
+            }
+        }
+    },
+    {
+        type: "function",
+        function: {
+            name: "request_takeover",
+            description: "Hand control to the user for a step they should do themselves, such as signing in, entering a password or one-time code, or entering payment details. The run pauses until the user clicks \"Done, continue\"; you then see the page as they left it.",
+            parameters: {
+                type: "object",
+                properties: {
+                    reason: { type: "string", description: "What the user should do, in one short sentence, e.g. \"Please sign in to your GitHub account.\"" },
+                },
+                required: ["reason"]
             }
         }
     },

@@ -23,6 +23,7 @@ import { GRID_MODE_TOOLS } from "./gridTools";
 import { LABEL_MODE_TOOLS } from "./labelTools";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
+import { untrusted } from "./untrusted";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -986,7 +987,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const footer = truncated
             ? `\n=== END OF PAGE TEXT — cut short: showing only the first ${shownWords} of ${totalWords} words. For all of it, call read_page with max_words: ${totalWords}${wholePage ? " and whole_page: true" : ""}. ===`
             : "\n=== END OF PAGE TEXT ===";
-        pageTextNextCall = `${header}${text.slice(0, cutAt)}${footer}`;
+        pageTextNextCall = `${header}${untrusted(text.slice(0, cutAt), url)}${footer}`;
         const what = page.mainOnly ? "main content" : "page";
         return truncated
             ? `got the first ${shownWords} of ${totalWords} words of the ${what} (cut short); the text is shown in the next step only — note what you need`
@@ -1012,7 +1013,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         // A sub-task (or a supervisor's refined prompt) on its own loses the conversation it came from.
         if (overallRequest) optional.conversation = `\n\nOverall request this is part of (including the conversation so far):\n${overallRequest}\n`;
         if (openTabs && openTabs.length > 0) {
-            optional.open_tabs = `\nOpen tabs:\n${openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n')}`;
+            // Titles are written by the pages, so they are untrusted too.
+            optional.open_tabs = `\nOpen tabs:\n${untrusted(openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n'), "tab titles")}`;
         }
         if (scrollPosition) optional.scroll_position = `\nScroll position: ${describeScrollPosition(scrollPosition)}`;
         const stepDelay = stepDelayContext();
@@ -1021,9 +1023,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
         const screenContext = screenNote ? `\nNote: ${screenNote}` : "";
         const elementsContext = domText !== undefined
-            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${domText}`
+            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${untrusted(domText, currentUrl)}`
             : elements
-                ? `\nInteractive elements on screen (label, element):\n${formatElementList(elements)}`
+                ? `\nInteractive elements on screen (label, element):\n${untrusted(formatElementList(elements), currentUrl)}`
                 : "";
         await decideStepContext(userPrompt, currentUrl, optional);
         throwIfStopped();
