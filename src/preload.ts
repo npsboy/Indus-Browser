@@ -246,6 +246,27 @@ function chatStreamRequest(payload: any, onChunk: (delta: string) => void): Prom
     });
 }
 
+// ---- Agent approval gate and takeover (contract: src/agent/approvalTypes.ts) ----
+function onAgentApprovalRequest(callback: (sessionId: string, request: any) => void) {
+    const listener = (_event: unknown, sessionId: string, request: any) => callback(sessionId, request);
+    ipcRenderer.on('agent:approval-request', listener);
+    return () => ipcRenderer.removeListener('agent:approval-request', listener);
+}
+
+function onAgentApprovalCleared(callback: (sessionId: string, id: string) => void) {
+    const listener = (_event: unknown, sessionId: string, id: string) => callback(sessionId, id);
+    ipcRenderer.on('agent:approval-cleared', listener);
+    return () => ipcRenderer.removeListener('agent:approval-cleared', listener);
+}
+
+function respondAgentApproval(sessionId: string, id: string, decision: 'allow' | 'deny') {
+    ipcRenderer.send('agent:approval-response', sessionId, id, decision);
+}
+
+function agentTakeoverDone(sessionId: string, id: string) {
+    ipcRenderer.send('agent:takeover-done', sessionId, id);
+}
+
 function getApprovalModeOverride(): Promise<'strict' | 'balanced' | 'autonomous' | null> {
     return ipcRenderer.invoke('approval-mode:env-override');
 }
@@ -356,6 +377,10 @@ contextBridge.exposeInMainWorld('api', {
     onOpenUrlInNewTab,
     chatRequest,
     chatStreamRequest,
+    onAgentApprovalRequest,
+    onAgentApprovalCleared,
+    respondAgentApproval,
+    agentTakeoverDone,
     getApprovalModeOverride,
     searchRouteRequest,
     classifyChatInput,

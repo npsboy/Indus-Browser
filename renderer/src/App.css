@@ -2783,6 +2783,176 @@
   font-size: 18px;
 }
 
+/* ---- Approval gate and takeover cards (agent sidebar, chat read_page) ---- */
+.approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #202024;
+  border: 1px solid rgba(216, 140, 62, 0.55);
+  box-shadow: 0 0 0 3px rgba(216, 140, 62, 0.08);
+  font-size: 13px;
+  line-height: 1.45;
+  color: #e4e4e7;
+  animation: approval-card-in 0.18s ease-out;
+}
+
+@keyframes approval-card-in {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+.approval-card-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.approval-card-label .material-symbols-outlined {
+  font-size: 15px;
+}
+
+.approval-card-summary {
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.approval-card-reasons {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.approval-card-note {
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.approval-card-url {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #71717a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-card-url .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.approval-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.approval-card-button {
+  border: 1px solid #3f3f46;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.approval-card-deny {
+  background: transparent;
+  color: #d4d4d8;
+}
+
+.approval-card-deny:hover {
+  background: #27272a;
+}
+
+.approval-card-allow {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #18181b;
+}
+
+.approval-card-allow:hover {
+  background: var(--accent-strong);
+}
+
+/* Another conversation's agent is waiting for an answer. */
+.approval-elsewhere-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #202024;
+  border: 1px solid rgba(216, 140, 62, 0.55);
+  font-size: 12.5px;
+  color: #e4e4e7;
+}
+
+.approval-elsewhere-banner > .material-symbols-outlined {
+  font-size: 16px;
+  color: var(--accent);
+}
+
+.approval-elsewhere-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-session-approval {
+  flex-shrink: 0;
+  margin-right: 6px;
+  font-size: 15px;
+  color: var(--accent);
+}
+
+.agent-waiting-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid rgba(216, 140, 62, 0.45);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.agent-waiting-chip .material-symbols-outlined {
+  font-size: 14px;
+}
+
+/* Toolbar Agent button: a card is waiting while the sidebar is closed. */
+.icon-button.agent-button {
+  position: relative;
+}
+
+.agent-button-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px #2a2a2a;
+  animation: assistant-session-running-pulse 1.4s ease-in-out infinite;
+}
+
 /* Approval mode quick switch (sidebar footer). */
 .approval-mode-anchor {
   position: relative;

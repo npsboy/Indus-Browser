@@ -20,6 +20,7 @@ import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
 import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
+import { ApprovalCard, TakeoverCard } from "./components/ApprovalCard";
 import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "./lib/approvalMode";
 
 const NEW_TAB_URL = "indus://newtab";
@@ -1216,11 +1217,60 @@ function App() {
     }
   }
 
+  // Cards an agent is waiting on, by conversation: Allow / Deny before a sensitive action, or
+  // "Done, continue" after handing you control (PLAN.md 1.2). While one is open, the run waits.
+  const [pendingApprovals, setPendingApprovals] = useState<Record<string, AgentApprovalRequest[]>>({});
+  const currentApprovals = pendingApprovals[currentSessionId] ?? [];
+  const isAgentWaiting = currentApprovals.length > 0;
+  // Other conversations whose agent is waiting for you (announced at the top of the sidebar).
+  const approvalsElsewhere = Object.keys(pendingApprovals).filter(id => id !== currentSessionId && pendingApprovals[id].length > 0);
+  const anyApprovalPending = Object.values(pendingApprovals).some(list => list.length > 0);
   // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
   const [showApprovalMenu, setShowApprovalMenu] = useState(false);
   const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
   useEffect(() => {
     window.api?.getApprovalModeOverride().then(setApprovalOverride).catch(() => {});
+  }, []);
+
+  function removeApproval(sessionId: string, id?: string) {
+    setPendingApprovals(prev => {
+      if (!prev[sessionId]) return prev;
+      const rest = id ? prev[sessionId].filter(r => r.id !== id) : [];
+      const next = { ...prev };
+      if (rest.length) next[sessionId] = rest;
+      else delete next[sessionId];
+      return next;
+    });
+  }
+
+  function answerApproval(sessionId: string, id: string, decision: ApprovalDecision) {
+    window.api?.respondAgentApproval(sessionId, id, decision);
+    removeApproval(sessionId, id);
+  }
+
+  function finishTakeover(sessionId: string, id: string) {
+    window.api?.agentTakeoverDone(sessionId, id);
+    removeApproval(sessionId, id);
+  }
+
+  /** Brings up the tab a conversation's agent works in (for a takeover). */
+  function showAgentTab(sessionId: string) {
+    const tabId = agentTabBySessionRef.current.get(sessionId);
+    if (tabId && tabsRef.current.some(t => t.id === tabId) && !closingIdsRef.current.has(tabId)) activateTab(tabId);
+  }
+
+  useEffect(() => {
+    const offRequest = window.api?.onAgentApprovalRequest((sessionId, request) => {
+      setPendingApprovals(prev => ({ ...prev, [sessionId]: [...(prev[sessionId] ?? []).filter(r => r.id !== request.id), request] }));
+      // Make sure it's seen: the sidebar opens; a card for another conversation shows in a banner there.
+      setShowAssistant(true);
+      if (sessionId === currentSessionIdRef.current) setShowSessionHistory(false);
+    });
+    const offCleared = window.api?.onAgentApprovalCleared((sessionId, id) => removeApproval(sessionId, id));
+    return () => {
+      offRequest?.();
+      offCleared?.();
+    };
   }, []);
 
   // The wait between steps the planner set for each running agent, and when its current wait ends.
@@ -1680,6 +1730,7 @@ function App() {
   useEffect(() => {
     const cleanup = window.api?.onAgentDone((_event: any, sessionId: string, answer: string) => {
       setAgentRunState(sessionId, null);
+      removeApproval(sessionId);
       if (sessionId === currentSessionIdRef.current) setAgentCursor(null);
       if (answer && answer.trim()) {
         updateSessionMessages(sessionId, prev => [...prev, { role: 'reply', text: answer.trim() }]);
@@ -1767,7 +1818,7 @@ function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
+  }, [chatMessages, currentApprovals.length]);
 
   const liveTabCount = tabs.length - closingIds.size;
 
@@ -3203,10 +3254,11 @@ function App() {
           ) : (
             <button
               className={`icon-button agent-button ${showAssistant ? "active" : ""}`}
-              title="Agent"
+              title={anyApprovalPending ? "Agent: waiting for you" : "Agent"}
               onClick={() => setShowAssistant(!showAssistant)}
             >
               <img src={logo} alt="" className="assistant-icon" />Agent
+              {anyApprovalPending && !showAssistant && <span className="agent-button-badge" aria-label="Waiting for you" />}
             </button>
           )}
 
@@ -3538,6 +3590,23 @@ function App() {
                 </button>
               </div>
             </div>
+            {approvalsElsewhere.length > 0 && (() => {
+              const waiting = sidebarSessions.find(s => s.id === approvalsElsewhere[0]);
+              const label = approvalsElsewhere.length > 1
+                ? `${approvalsElsewhere.length} agent tasks are waiting for you`
+                : `"${waiting?.title ?? 'Another task'}" is waiting for you`;
+              return (
+                <div className="approval-elsewhere-banner" role="status">
+                  <span className="material-symbols-outlined">front_hand</span>
+                  <span className="approval-elsewhere-text" title={label}>{label}</span>
+                  {waiting && (
+                    <button type="button" className="task-suggestion-button" onClick={() => openSidebarSession(waiting)}>
+                      Open
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {showAgentPanels && receivedTips.length > 0 && (
               <div className="agent-notepad">
                 <button
@@ -3655,7 +3724,9 @@ function App() {
                         className={`assistant-session-item${session.id === currentSessionId ? ' active' : ''}`}
                         onClick={() => openSidebarSession(session)}
                       >
-                        {runningAgents[session.id] && (
+                        {pendingApprovals[session.id]?.length ? (
+                          <span className="material-symbols-outlined assistant-session-approval" title="Waiting for you">front_hand</span>
+                        ) : runningAgents[session.id] && (
                           <span
                             className={`assistant-session-running${runningAgents[session.id].paused ? ' paused' : ''}`}
                             title={runningAgents[session.id].paused ? 'Agent paused' : 'Agent running'}
@@ -3792,7 +3863,8 @@ function App() {
                     }
 
                     const isExpanded = expandedAgentGroups.has(block.startIndex);
-                    const isActiveGroup = isAgentRunning && blockIndex === blocks.length - 1;
+                    // Paused or waiting for you isn't "working".
+                    const isActiveGroup = isAgentRunning && !isAgentPaused && !isAgentWaiting && blockIndex === blocks.length - 1;
                     const currentStep = block.items[block.items.length - 1];
 
                     return (
@@ -3846,6 +3918,21 @@ function App() {
                   </div>
                 </div>
               )}
+              {currentApprovals.map(request => request.kind === 'action' ? (
+                <ApprovalCard
+                  key={request.id}
+                  request={request}
+                  title={request.alwaysOn ? 'Approval needed (always asked)' : 'Approval needed'}
+                  onDecide={decision => answerApproval(currentSessionId, request.id, decision)}
+                />
+              ) : (
+                <TakeoverCard
+                  key={request.id}
+                  request={request}
+                  onDone={() => finishTakeover(currentSessionId, request.id)}
+                  onShowTab={agentTabBySession[currentSessionId] ? () => showAgentTab(currentSessionId) : undefined}
+                />
+              ))}
               {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && (
                 <div className="chat-message chat-message-reply">
                   <span className="chat-bubble chat-bubble-reply chat-bubble-loading">{chatLoadingText}</span>
@@ -3870,6 +3957,13 @@ function App() {
             <div className="assistant-input-container">
               {isAgentRunning && (
                 <div className="agent-control-row">
+                  {isAgentWaiting ? (
+                    // The run is held by the card above; Pause / Resume would mean nothing until it's answered.
+                    <div className="agent-waiting-chip">
+                      <span className="material-symbols-outlined">front_hand</span>
+                      {currentApprovals[0].kind === 'takeover' ? 'Paused: your turn' : 'Paused: waiting for your approval'}
+                    </div>
+                  ) : (
                   <button
                     className="agent-control-button"
                     onClick={isAgentPaused ? handleAgentResume : handleAgentPause}
@@ -3877,7 +3971,8 @@ function App() {
                   >
                     <img src={isAgentPaused ? playIcon : pauseIcon} alt={isAgentPaused ? "Resume" : "Pause"} />
                   </button>
-                  {currentStepDelay && (
+                  )}
+                  {currentStepDelay && !isAgentWaiting && (
                     <div
                       className={`agent-step-delay-chip${stepWaitLeft > 0 ? ' agent-step-delay-chip-waiting' : ''}`}
                       title={currentStepDelay.isDefault

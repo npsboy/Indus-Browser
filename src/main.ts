@@ -7,8 +7,9 @@ import { buildSessionInstruction, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
-import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
 import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
+import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from "./agent/approvalTypes";
 
 const APP_URL = "http://localhost:5173";
 
@@ -288,7 +289,11 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     win.on("closed", () => {
         windowConfigs.delete(shellId);
         if (incognito) endIncognitoSessionIfLast();
-        else setMainWindow(null);
+        else {
+            setMainWindow(null);
+            // Nobody is left to answer the agents' cards.
+            for (const slot of agentSlots.values()) clearPendingApprovals(slot);
+        }
     });
 
     attachShortcutHandler(win.webContents);
@@ -708,6 +713,8 @@ ipcMain.on('agent:stop', (_event, sessionId: string) => {
     if (slot.currentRun) slot.stopRequested = true;
     slot.runtime.setStopped(true);
     slot.runtime.setPaused(false);
+    // A card the user hasn't answered yet ends with the run: an action counts as denied.
+    clearPendingApprovals(slot);
     getMainWindow()?.webContents.send('agent:done', sessionId, '');
 });
 
@@ -854,8 +861,76 @@ type AgentSlot = {
     /** Set by Stop. The stop handler already tells the UI the run is done, so the stopped
      * run must not send its own late `agent:done` — by then a new run may have started. */
     stopRequested: boolean;
+    /** Allow/Deny and takeover cards waiting for the user (see makeApprovalBridge). */
+    pendingApprovals: Map<string, PendingApproval>;
 };
 const agentSlots = new Map<string, AgentSlot>();
+
+// ---- Approval gate and takeover (PLAN.md 1.2; contract in agent/approvalTypes.ts) ----
+type PendingApproval = {
+    kind: AgentApprovalRequest["kind"];
+    /** Ends the request: an action resolves with `decision` ("deny" if none given), a takeover resolves. */
+    finish: (decision?: ApprovalDecision) => void;
+};
+
+/**
+ * The agent's way to ask the user: shows a card in the sidebar conversation `sessionId`
+ * (`agent:approval-request`) and waits for its answer. Stop (the abort signal), the end of
+ * the run and a closed window all end the wait; an unanswered action is then denied.
+ * Every request that ends sends `agent:approval-cleared` so the card goes away.
+ */
+function makeApprovalBridge(sessionId: string, pending: Map<string, PendingApproval>): AgentApprovalBridge {
+    function ask(request: AgentApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+        return new Promise((resolve) => {
+            const win = getMainWindow();
+            if (!win || win.isDestroyed() || signal.aborted) return resolve("deny");
+            const id = request.id;
+            pending.get(id)?.finish("deny");
+            const onAbort = () => finish("deny");
+            const finish = (decision: ApprovalDecision = "deny") => {
+                if (pending.get(id)?.finish !== finish) return;
+                pending.delete(id);
+                signal.removeEventListener("abort", onAbort);
+                const current = getMainWindow();
+                if (current && !current.isDestroyed()) current.webContents.send("agent:approval-cleared", sessionId, id);
+                resolve(decision);
+            };
+            pending.set(id, { kind: request.kind, finish });
+            signal.addEventListener("abort", onAbort, { once: true });
+            win.webContents.send("agent:approval-request", sessionId, request);
+        });
+    }
+    return {
+        mode: () => getApprovalMode(),
+        requestApproval: (request, signal) => ask(request, signal),
+        requestTakeover: async (request, signal) => { await ask(request, signal); },
+    };
+}
+
+/** Ends every card the slot's agent is waiting on (Stop, run ended, window closed). */
+function clearPendingApprovals(slot: AgentSlot) {
+    for (const entry of [...slot.pendingApprovals.values()]) entry.finish("deny");
+}
+
+/** Only the main window's UI may answer the agent's cards. */
+function isMainShell(sender: Electron.WebContents) {
+    const win = getMainWindow();
+    return !!win && !win.isDestroyed() && win.webContents.id === sender.id;
+}
+
+ipcMain.on('agent:approval-response', (event, sessionId: string, id: string, decision: ApprovalDecision) => {
+    if (!isMainShell(event.sender)) return;
+    const entry = agentSlots.get(sessionId)?.pendingApprovals.get(id);
+    if (entry?.kind !== "action") return;
+    entry.finish(decision === "allow" ? "allow" : "deny");
+});
+
+ipcMain.on('agent:takeover-done', (event, sessionId: string, id: string) => {
+    if (!isMainShell(event.sender)) return;
+    const entry = agentSlots.get(sessionId)?.pendingApprovals.get(id);
+    if (entry?.kind !== "takeover") return;
+    entry.finish();
+});
 
 /** Calls the UI's agent-tab API (window.__agentTabs, see App.tsx). */
 async function callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T | null> {
@@ -871,7 +946,10 @@ async function callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T |
 function agentSlotFor(sessionId: string): AgentSlot {
     const existing = agentSlots.get(sessionId);
     if (existing) return existing;
+    const pendingApprovals = new Map<string, PendingApproval>();
+    const approvals = makeApprovalBridge(sessionId, pendingApprovals);
     const runtime = createAgentRuntime({
+        approvals,
         emit: (channel, payload) => getMainWindow()?.webContents.send(channel, sessionId, payload),
         tabs: {
             surface: () => callAgentTabs<AgentTabSurface>("surface", sessionId),
@@ -881,7 +959,7 @@ function agentSlotFor(sessionId: string): AgentSlot {
             listTabs: async () => (await callAgentTabs<AgentTabInfo[]>("listTabs", sessionId)) ?? [],
         },
     });
-    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false };
+    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals };
     agentSlots.set(sessionId, slot);
     return slot;
 }
@@ -979,6 +1057,8 @@ async function runAgentOnce(slot: AgentSlot, request: AgentRunRequest) {
         sendDone('');
         throw lastError;
     } finally {
+        // Nothing is waiting on a card once the run is over.
+        clearPendingApprovals(slot);
         slot.stopRequested = false;
     }
 }
