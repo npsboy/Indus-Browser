@@ -196,12 +196,6 @@ function attachShortcutHandler(contents: Electron.WebContents) {
         // every shortcut run twice (Ctrl+T opened two tabs, Ctrl+W closed two).
         if (input.type !== "keyDown") return;
 
-        if ((input.control || input.meta) && !input.shift && !input.alt && input.key.toLowerCase() === "q") {
-            // The agent drives the regular window; it has no business in an incognito one.
-            if (!input.isAutoRepeat && !configFor(contents)?.incognito) runAgent({ sessionId: "debug-shortcut", text: "sign me up for github copilot" });
-            return;
-        }
-
         const command = resolveShortcut(input);
         if (!command) return;
         if (devtoolsHostIds.has(contents.id) && !DEVTOOLS_HOST_COMMANDS.has(command.name)) return;

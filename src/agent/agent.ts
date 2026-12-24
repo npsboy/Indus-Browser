@@ -22,7 +22,7 @@ import { pressKeyInBackground, scrollInBackground, typeInBackground } from "./ba
 import { GRID_MODE_TOOLS } from "./gridTools";
 import { LABEL_MODE_TOOLS } from "./labelTools";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
-import { readFileSync, writeFileSync } from "fs";
+import { readFileSync, promises as fsPromises } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -1363,10 +1363,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             processedBase64 = await processScreenshotForAgent(rawBase64, cursorInShot);
         }
 
-        // Save to disk for inspection
-        const savePath = join(tmpdir(), "indus-agent-screenshot.jpg");
-        const imgData = processedBase64.replace(/^data:image\/\w+;base64,/, "");
-        writeFileSync(savePath, Buffer.from(imgData, "base64"));
+        // Save to disk for inspection, only when INDUS_DEBUG_SCREENSHOTS=1. Not awaited: off the hot path.
+        if (process.env.INDUS_DEBUG_SCREENSHOTS === "1") {
+            const savePath = join(tmpdir(), "indus-agent-screenshot.jpg");
+            const imgData = processedBase64.replace(/^data:image\/\w+;base64,/, "");
+            fsPromises.writeFile(savePath, Buffer.from(imgData, "base64")).catch((error) => console.warn("Debug screenshot write failed:", error));
+        }
 
         return { base64: processedBase64, w, h, winW, winH, elements };
     }
