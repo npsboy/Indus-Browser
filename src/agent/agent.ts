@@ -1,66 +1,39 @@
-import { webContents as allWebContents, screen as electronScreen } from "electron";
-import { getMainWindow } from "../windows";
 import { processScreenshotForAgent } from "./screenshotProcessor";
 import {
-    armPageChangeWatch,
-    confirmLabeledClick,
     drawElementLabels,
     extractInteractiveElements,
     extractVisibleText,
-    fillLabeledElement,
     formatDomSnapshot,
     formatElementList,
-    resolveLabeledElementPoint,
-    selectLabeledOption,
-    stopPageChangeWatch,
-    waitForPageChange,
     type LabeledElement,
     type LabelMap,
-    type ResolvedLabelPoint,
 } from "./elementLabeler";
-import { focusedOnTextField, pressKeyInBackground, scrollInBackground, typeInBackground } from "./backgroundInput";
-import { GRID_MODE_TOOLS } from "./gridTools";
-import { LABEL_MODE_TOOLS } from "./labelTools";
-import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion, type ToolCall } from "./llm";
+import {
+    GRID_MODE_REGISTRY, LABEL_MODE_REGISTRY,
+    type ActionCommand, type MetaCommand, type ReadNotesCommand, type WriteNotesCommand,
+} from "./tools";
+import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
-import { AGENT_HOOKS_ACCESSOR } from "./hooksKey";
 import type { AgentApprovalBridge } from "./approvalTypes";
+import { maskElementDescriptions, maskSensitiveText, prepareScreenshotForModel } from "./safety";
+import { createApprovalGate, type PageSafety } from "./approvalGate";
+import { createExecutor } from "./executor";
 import {
-    approvalNeeded, assessScannedPage, maskElementDescriptions, maskFieldValue, maskSensitiveText, parseApprovalMode,
-    prepareScreenshotForModel, scanPageForSensitiveData, sensitiveLabelsFor,
-    type ApprovalMode, type SensitiveFieldKind, type SensitiveScanResult, type SensitivityResult,
-} from "./safety";
+    AgentTabClosedError, getAgentSurface as readAgentSurface, getAgentSurfaceInfo as readAgentSurfaceInfo, runInMainFrame,
+    type ActiveSurface, type AgentTabBridge, type AgentTabInfo,
+} from "./surface";
 import { armPageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUIET_MS } from "./pageActivity";
 import { scrollPollState } from "./settle";
 import { join } from "path";
 import { tmpdir } from "os";
 
-// Action timing (PLAN.md 2.6). Tune all of these against the benchmark (PLAN.md 2.10):
-// time and success rate; too-short waits cause stale-page mistakes. The settle rule
-// after every action (SETTLE_QUIET_MS / SETTLE_CAP_MS) lives in pageActivity.ts.
-/**
- * Between the native mouseUp and the JS-fallback check (confirmLabeledClick). The check
- * replays the click from JS if the trusted one never reached the element, so calling it
- * before the renderer has dispatched a late native click would fire a JS click on top of
- * it (double action). The mouseDown already went out CLICK_HOLD_MS earlier, so the probe
- * usually saw the pointerdown by then; this is the margin for the rest. Don't drop it to 0.
- */
-const CLICK_CONFIRM_DELAY_MS = 50;
-/** How long a single native click holds the button down (some widgets ignore instant clicks). */
-const CLICK_HOLD_MS = 80;
-/** Button hold for each click of a double/triple click. */
-const MULTI_CLICK_HOLD_MS = 40;
-/** After typing or filling text, before the Enter that submits it (lets input / autocomplete handlers run). */
-const ENTER_AFTER_TEXT_MS = 50;
-/** Per-key typing (fields that aren't text inputs: games, canvas): a tiny yield between keys so none are dropped. */
-const KEY_GAP_MS = 5;
+// Action timing (PLAN.md 2.6): click / typing waits live in executor.ts, the settle rule after
+// every action (SETTLE_QUIET_MS / SETTLE_CAP_MS) in pageActivity.ts. Tune against the benchmark.
 /** Scroll position polling after a scroll: interval, cap, and how long "hasn't moved yet" may mean "not started". */
 const SCROLL_POLL_MS = 50;
 const SCROLL_POLL_CAP_MS = 1000;
 const SCROLL_NO_MOVE_GRACE_MS = 200;
-/** The wait tool's cap, so one call can't stall a run. */
-const MAX_WAIT_SECONDS = 30;
 
 /**
  * How the model picks what to click:
@@ -69,6 +42,8 @@ const MAX_WAIT_SECONDS = 30;
  */
 type TargetingMode = "labels" | "grid";
 const TARGETING_MODE: TargetingMode = "labels";
+/** The tools the model is given, and how its calls are read (PLAN.md 3.3). */
+const TOOL_REGISTRY = TARGETING_MODE === "labels" ? LABEL_MODE_REGISTRY : GRID_MODE_REGISTRY;
 
 /**
  * How the agent sees the page (label targeting only; grid mode always uses screenshots):
@@ -178,28 +153,8 @@ class AgentPausedError extends Error {
 }
 
 
-/** What the UI reports about an agent's own tab. */
-export type AgentTabSurface =
-    | { mode: "webview"; wcId: number | null; x: number; y: number; w: number; h: number; visible: boolean }
-    /** The New Tab page, on screen (it's part of the browser window, not a webview). */
-    | { mode: "renderer"; x: number; y: number; w: number; h: number }
-    /** A browser page (New Tab, History, ...) that isn't on screen, so there's nothing to see or use. */
-    | { mode: "internal"; url: string }
-    | { mode: "closed" };
-
-export type AgentTabInfo = { id: string; url: string; title?: string; isActive: boolean; isAgentTab: boolean };
-
-/** How an agent reaches its own tab. Implemented by main against the UI. */
-export type AgentTabBridge = {
-    surface(): Promise<AgentTabSurface | null>;
-    /** Opens `url` in a new tab, which becomes the agent's tab. */
-    openTab(url: string): Promise<void>;
-    /** Loads `url` (or "back") in the agent's tab. */
-    navigate(url: string): Promise<void>;
-    /** Makes an open tab showing `url` the agent's tab. False if there's none it may use. */
-    switchToTab(url: string): Promise<boolean>;
-    listTabs(): Promise<AgentTabInfo[]>;
-};
+export { AgentTabClosedError };
+export type { AgentTabBridge, AgentTabInfo, AgentTabSurface } from "./surface";
 
 export type AgentRuntimeOptions = {
     /** Sends an agent event to the UI; main tags it with the agent's conversation. */
@@ -216,14 +171,6 @@ export type AgentRuntime = {
     isStopped(): boolean;
 };
 
-/** The agent's tab was closed under it; retrying won't help. */
-export class AgentTabClosedError extends Error {
-    constructor() {
-        super("The agent's tab was closed.");
-        this.name = "AgentTabClosedError";
-    }
-}
-
 /**
  * Creates one agent. Each sidebar conversation gets its own, so several can run
  * at once — each in its own tab, with its own plan, actions, notepad and labels.
@@ -232,8 +179,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     const { emit, tabs, approvals } = options;
 
     let pendingFetchAbortController: AbortController | null = null;
-    /** Aborted by Stop while an approval card or a takeover is waiting for the user. */
-    let pendingApprovalAbortController: AbortController | null = null;
 
     function throwIfStopped(): void {
         if (agentStopped) {
@@ -642,12 +587,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
     /** Applies a write_notes / read_notes command and returns the result shown to the model in past actions. */
-    function applyNotesCommand(cmd: { type: string; text?: string; mode?: string; find?: string }): string {
+    function applyNotesCommand(cmd: WriteNotesCommand | ReadNotesCommand): string {
         if (cmd.type === "agent:read_notes") {
             showFullNotesNextCall = true;
             return agentNotes ? `the full notepad (${agentNotes.length} chars) is included in the next step` : "notepad is empty";
         }
-        const text = cmd.text ?? "";
+        const text = cmd.text;
         let next: string;
         if (cmd.mode === "edit") {
             // Overwrite one exact passage. It must match exactly once, so the agent
@@ -795,12 +740,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     const READ_PAGE_DEFAULT_WORDS = 5000;
 
     /** read_page tool: extracts the current page's text into the next agent call. Returns the result shown to the model. */
-    async function applyReadPage(maxWords: unknown, wholePage: boolean): Promise<string> {
-        const requested = toNumberIfFinite(maxWords);
-        if (maxWords !== undefined && maxWords !== null && maxWords !== "" && (requested === null || requested < 1)) {
+    async function applyReadPage(maxWords: number | undefined, wholePage: boolean): Promise<string> {
+        if (maxWords !== undefined && maxWords < 1) {
             return "failed: `max_words` must be a positive whole number (or left out for the default).";
         }
-        const limit = requested !== null ? Math.floor(requested) : READ_PAGE_DEFAULT_WORDS;
+        const limit = maxWords !== undefined ? Math.floor(maxWords) : READ_PAGE_DEFAULT_WORDS;
         const surface = await getAgentSurface();
         if (surface?.kind !== "webview") return "failed: no web page is open to read.";
         // Unless the whole page is asked for, read just the main content (a lone <article>, or
@@ -911,7 +855,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         : []),
                     { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("open_tabs")}${elementsContext}${notesContext()}${pageTextNextCall}` }
                 ], imageurl || undefined),
-                tools: TARGETING_MODE === "labels" ? LABEL_MODE_TOOLS : GRID_MODE_TOOLS,
+                tools: TOOL_REGISTRY.specs,
                 // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
                 // write even the user-facing final_answer text as JSON.)
                 tool_choice: "required",
@@ -938,119 +882,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return { ...readCompletion(data), usage: data.usage ?? null };
     }
 
-    /** Reverse of gridLabel(): parse e.g. "a5" → 0-based grid index.
-     * Each letter covers 10 raw indices (a→0-9, b→10-19, …).
-     * Number 1-10 maps to offset 0-9 within the group. */
-    function parseLabelIndex(label: string): number {
-        const letters = "abcdefghijklmnopqrstuvwxyz";
-        const match = label.toLowerCase().match(/^([a-z])(\d+)$/);
-        if (!match) throw new Error(`Invalid grid label: "${label}"`);
-        const letterIdx = letters.indexOf(match[1]);  // 0-based letter group
-        const num       = parseInt(match[2], 10);     // 1-based number within group
-        return letterIdx * 10 + (num - 1);            // 0-based raw grid index
-    }
-
-    function toNumberIfFinite(value: unknown): number | null {
-        if (typeof value === "number" && Number.isFinite(value)) return value;
-        if (typeof value === "string") {
-            const parsed = Number(value.trim());
-            if (Number.isFinite(parsed)) return parsed;
-        }
-        return null;
-    }
-
-    function resolveScreenshotPointFromToolArgs(
-        xArg: unknown,
-        yArg: unknown,
-        screenshotW: number,
-        screenshotH: number
-    ): { x: number; y: number } {
-        const numericX = toNumberIfFinite(xArg);
-        const numericY = toNumberIfFinite(yArg);
-
-        // If the model returns numeric coordinates, treat them as screenshot-space pixels.
-        if (numericX !== null && numericY !== null) {
-            return {
-                x: Math.max(0, Math.min(Math.round(numericX), screenshotW - 1)),
-                y: Math.max(0, Math.min(Math.round(numericY), screenshotH - 1)),
-            };
-        }
-
-        if (typeof xArg === "string" && typeof yArg === "string") {
-            return translateCoordinates(xArg, yArg, screenshotW, screenshotH);
-        }
-
-        throw new Error(
-            `Invalid coordinates from model. Expected grid labels or numeric x/y, got x=${JSON.stringify(xArg)}, y=${JSON.stringify(yArg)}`
-        );
-    }
-
-    /**
-     * Convert a column label + row label (e.g. "2c", "3a") into pixel
-     * coordinates within the original screenshot (W × H).
-     *
-     * Grid spacing: colStep = W * 0.015,  rowStep = H * 0.015
-     * (mirrors screenshotProcessor.ts)
-     */
-    function translateCoordinates(
-        column_label: string,
-        row_label: string,
-        screenshotW: number,
-        screenshotH: number
-    ): { x: number; y: number } {
-        const STEP = 0.015;
-        const colIdx = parseLabelIndex(column_label);
-        const rowIdx = parseLabelIndex(row_label);
-        return {
-            x: Math.round(colIdx * screenshotW * STEP),
-            y: Math.round(rowIdx * screenshotH * STEP),
-        };
-    }
-
-    type ActiveSurface = {
-        wc: Electron.WebContents;
-        x: number;
-        y: number;
-        w: number;
-        h: number;
-        kind: "webview" | "renderer";
-        /** On screen, so native input reaches it. Otherwise the agent uses backgroundInput. */
-        foreground: boolean;
-    };
-
     /** What the UI says about the agent's own tab. */
-    async function getAgentSurfaceInfo(): Promise<Exclude<AgentTabSurface, { mode: "closed" }> | null> {
-        const info = await tabs.surface().catch(() => null);
-        if (info?.mode === "closed") throw new AgentTabClosedError();
-        return info;
-    }
-
+    const getAgentSurfaceInfo = () => readAgentSurfaceInfo(tabs);
     /** The agent's own tab: its guest WebContents (or the on-screen New Tab page) and bounds in window space. */
-    async function getAgentSurface(): Promise<ActiveSurface | null> {
-        const info = await getAgentSurfaceInfo();
-        if (!info || info.mode === "internal") return null;
+    const getAgentSurface = () => readAgentSurface(tabs);
 
-        // A minimized or hidden window drops native input just like a background tab does.
-        const win = getMainWindow();
-        const windowShown = !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
-
-        if (info.mode === "renderer") {
-            if (!win) return null;
-            return { wc: win.webContents, x: info.x, y: info.y, w: info.w, h: info.h, kind: "renderer", foreground: windowShown };
-        }
-
-        if (!info.wcId) {
-            // Can happen briefly while a new tab/webview is being attached.
-            console.warn("Agent's webview exists but its guest WebContents is not ready yet");
-            return null;
-        }
-        const guestWc = allWebContents.fromId(info.wcId);
-        if (!guestWc || guestWc.isDestroyed()) {
-            console.error("Could not find the agent's webview WebContents");
-            return null;
-        }
-        return { wc: guestWc, x: info.x, y: info.y, w: info.w, h: info.h, kind: "webview", foreground: info.visible && windowShown };
-    }
 
     type ScreenshotResult = {
         base64: string;
@@ -1065,131 +901,22 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         domText?: string;
     };
 
-    // ---- Safety (PLAN.md 1.2): masking, sensitive-page detection, approval gate ----------------
+    // ---- Safety (PLAN.md 1.2): masking, sensitive-page detection, approval gate (approvalGate.ts) ----
 
-    /** The latest observation's sensitivity verdict for the agent's page (the gate uses it). */
-    let lastPageSafety: SensitivityResult | null = null;
-    /** Latest observation's labels that are password / card / OTP / PIN fields. */
-    let lastSensitiveLabels: Map<string, SensitiveFieldKind> = new Map();
-    /** Set when the gate asked the user during this run (the optional verifier uses it, PLAN.md 2.2). */
-    let gateFiredThisRun = false;
-    let approvalCounter = 0;
+    const gate = createApprovalGate({ approvals, emit, getSurface: getAgentSurface, throwIfStopped });
+    const assessPageSafety = (surface: ActiveSurface, labels: LabelMap): Promise<PageSafety> => gate.assessPageSafety(surface, labels);
 
-    function approvalMode(): ApprovalMode {
-        return approvals?.mode() ?? parseApprovalMode(process.env.INDUS_APPROVAL_MODE);
-    }
+    // ---- Page actions (executor.ts): the approval gate runs inside `execute`, the single execution point ----
 
-    /**
-     * Scans the agent's page for sensitive fields and decides whether it is a sensitive page.
-     * The browser's own pages (renderer surface: new tab page) aren't web content: not scanned.
-     */
-    async function assessPageSafety(surface: ActiveSurface, labels: LabelMap): Promise<{ scan: SensitiveScanResult | null; page: SensitivityResult }> {
-        if (surface.kind !== "webview") {
-            lastPageSafety = { sensitive: false, reasons: [], categories: [] };
-            lastSensitiveLabels = new Map();
-            return { scan: null, page: lastPageSafety };
-        }
-        const scan = await scanPageForSensitiveData(surface.wc.mainFrame, { hooksAccessor: AGENT_HOOKS_ACCESSOR });
-        const page = assessScannedPage(scan, surface.wc.getURL());
-        lastPageSafety = page;
-        lastSensitiveLabels = await sensitiveLabelsFor(labels, { hooksAccessor: AGENT_HOOKS_ACCESSOR }).catch(() => new Map());
-        return { scan, page };
-    }
-
-    /** One line for the approval card. Values typed into sensitive fields are masked. */
-    function describeForApproval(cmd: any): string {
-        const el = cmd.element ? ` ${cmd.element}` : "";
-        switch (cmd.type) {
-            case "agent:click": return `Click${el || " on the page"}`;
-            case "agent:fill": {
-                const value = maskFieldValue(String(cmd.text ?? ""), lastSensitiveLabels.get(cmd.label));
-                return `Type "${maskSensitiveText(value).slice(0, 120)}" into${el}${cmd.pressEnter ? ", then press Enter" : ""}`;
-            }
-            case "agent:type": return `Type "${maskSensitiveText(String(cmd.text ?? "")).slice(0, 120)}"${cmd.pressEnter ? ", then press Enter" : ""}`;
-            case "agent:select": return `Choose "${cmd.option}" in${el}`;
-            case "agent:keypress": return `Press ${cmd.key}`;
-            case "agent:navigate": return `Open ${cmd.url}`;
-            case "agent:new-tab": return `Open a new tab: ${cmd.url || "about:blank"}`;
-            default: return String(cmd.type).replace(/^agent:/, "");
-        }
-    }
-
-    /**
-     * The approval gate, at the single command-execution point. Returns a tool result for the
-     * model when the action must not run (denied, or no way to ask), otherwise null.
-     */
-    async function gateCommand(cmd: any): Promise<string | null> {
-        const surface = await getAgentSurface().catch(() => null);
-        const currentUrl = surface?.kind === "webview" ? surface.wc.getURL() : undefined;
-        const decision = approvalNeeded(approvalMode(), {
-            tool: cmd.type,
-            target: cmd.element !== undefined || cmd.label !== undefined
-                ? { description: cmd.element, fieldKind: cmd.label !== undefined ? lastSensitiveLabels.get(String(cmd.label)) : undefined }
-                : undefined,
-            key: cmd.key,
-            pressEnter: cmd.pressEnter,
-            text: typeof cmd.text === "string" ? cmd.text : undefined,
-            currentUrl,
-            destinationUrl: cmd.type === "agent:navigate" || cmd.type === "agent:new-tab" ? cmd.url : undefined,
-            risk: cmd.risk,
-            incognito: false, // The agent only drives regular windows.
-            page: surface?.kind === "webview" ? lastPageSafety : null,
-        });
-        if (!decision.needed) return null;
-        gateFiredThisRun = true;
-        const summary = describeForApproval(cmd);
-        console.log(`[Agent] Approval needed (${approvalMode()}): ${summary} — ${decision.reasons.join("; ")}`);
-        if (!approvals) {
-            return `not run: this action needs the user's approval (${decision.reasons.join("; ")}) and approval isn't available here. Don't retry it; explain in your final answer.`;
-        }
-        emit("agent:action", `Waiting for your approval: ${summary}`);
-        pendingApprovalAbortController = new AbortController();
-        let answer: "allow" | "deny";
-        try {
-            answer = await approvals.requestApproval({
-                id: `approval-${Date.now()}-${++approvalCounter}`,
-                kind: "action",
-                summary,
-                reasons: decision.reasons,
-                tool: String(cmd.type).replace(/^agent:/, ""),
-                url: currentUrl,
-                alwaysOn: decision.alwaysOn,
-            }, pendingApprovalAbortController.signal);
-        } finally {
-            pendingApprovalAbortController = null;
-        }
-        throwIfStopped();
-        if (answer === "allow") {
-            emit("agent:action", `Approved: ${summary}`);
-            return null;
-        }
-        emit("agent:action", `Denied: ${summary}`);
-        return `denied by the user: "${summary}" was not run. Don't retry it or work around it; choose another way that respects the denial, or stop and explain in your final answer.`;
-    }
-
-    /** Hands control to the user (request_takeover tool, or loop escalation) until "Done, continue". */
-    async function requestUserTakeover(reason: string, source: "model" | "stuck"): Promise<string> {
-        if (!approvals) return "failed: handing control to the user isn't available here; explain what the user needs to do in your final answer.";
-        const surface = await getAgentSurface().catch(() => null);
-        emit("agent:action", `Your turn: ${reason}`);
-        gateFiredThisRun = true;
-        pendingApprovalAbortController = new AbortController();
-        try {
-            // No observation runs while the user has control: the loop is blocked right here.
-            await approvals.requestTakeover({
-                id: `takeover-${Date.now()}-${++approvalCounter}`,
-                kind: "takeover",
-                reason,
-                url: surface?.kind === "webview" ? surface.wc.getURL() : undefined,
-                source,
-            }, pendingApprovalAbortController.signal);
-        } finally {
-            pendingApprovalAbortController = null;
-        }
-        throwIfStopped();
-        emit("agent:action", "You handed control back; continuing.");
-        return "the user finished and handed control back. Check the page before continuing: it may have changed.";
-    }
+    const executor = createExecutor({
+        tabs,
+        emit,
+        gate,
+        getSurface: getAgentSurface,
+        labels: () => currentLabels,
+        throwIfStopped,
+        sleep: sleepInterruptible,
+    });
 
     /**
      * DOM mode's observation: the labelled elements and the visible text, as text. No frame
@@ -1219,7 +946,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const blocks = await extractVisibleText(surface.wc, region);
             // Passwords, card numbers, codes are masked before anything reaches a model.
             await assessPageSafety(surface, extraction.labels);
-            const elements = maskElementDescriptions(extraction.elements, lastSensitiveLabels);
+            const elements = maskElementDescriptions(extraction.elements, gate.sensitiveLabels());
             return {
                 base64: "", w: 0, h: 0,
                 winW: Math.round(extraction.surfaceW), winH: Math.round(extraction.surfaceH),
@@ -1257,7 +984,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         let elements: LabeledElement[] = [];
         // Size of the space element boxes are positioned in (see ExtractionResult).
         let labelSurface: { w: number; h: number } | null = null;
-        let safety: { scan: SensitiveScanResult | null; page: SensitivityResult } | null = null;
+        let safety: PageSafety | null = null;
 
         for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
             if (attempt > 0) {
@@ -1285,7 +1012,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 currentLabels = extraction.labels;
                 labelSurface = { w: extraction.surfaceW, h: extraction.surfaceH };
                 safety = await assessPageSafety(webviewInfo, extraction.labels);
-                elements = maskElementDescriptions(extraction.elements, lastSensitiveLabels);
+                elements = maskElementDescriptions(extraction.elements, gate.sensitiveLabels());
             } else {
                 // Grid mode has no labeler pass; the scan still finds the fields to box out.
                 safety = await assessPageSafety(webviewInfo, new Map());
@@ -1358,9 +1085,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
         let processedBase64: string;
         if (TARGETING_MODE === "labels") {
-            processedBase64 = await drawElementLabels(rawBase64, elements, w / winW, lastCursorPos);
+            processedBase64 = await drawElementLabels(rawBase64, elements, w / winW, executor.cursor());
         } else {
             // Scale last click position from webview CSS pixels to resized-screenshot pixels.
+            const lastCursorPos = executor.cursor();
             const cursorInShot = lastCursorPos
                 ? { x: Math.round(lastCursorPos.x * (w / winW)), y: Math.round(lastCursorPos.y * (h / winH)) }
                 : undefined;
@@ -1378,652 +1106,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
 
-    async function snapToNearestClickablePoint(
-        /**
-        * Finds the most likely clickable target near (targetX, targetY) in the webview.
-        *
-        * The search prefers elements that are actually topmost under the pointer (via
-        * `elementsFromPoint`) instead of only matching a static selector list. This makes
-        * tiny controls such as popup close buttons more reliable, even when the clickable
-        * semantics live on an ancestor or are expressed through cursor/ARIA heuristics.
-        * Returns a point inside the resolved clickable target, or the original coords if
-        * no better target is found within MAX_RADIUS CSS pixels.
-        */
-
-        wc: Electron.WebContents,
-        targetX: number,
-        targetY: number,
-        maxRadius = 180
-    ): Promise<{ x: number; y: number }> {
-        const result = await wc.executeJavaScript(`
-            (() => {
-                const targetX = ${targetX};
-                const targetY = ${targetY};
-                const maxRadius = ${maxRadius};
-
-                const CLICKABLE_TAGS = new Set([
-                    'a', 'button', 'input', 'select', 'textarea', 'summary',
-                    'label', 'option', 'details'
-                ]);
-                const INTERACTIVE_ROLES = new Set([
-                    'button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
-                    'tab', 'checkbox', 'radio', 'option', 'switch'
-                ]);
-                const CLOSE_KEYWORDS = /(^|[^a-z])(close|dismiss|cancel|remove|delete|clear|exit|x)([^a-z]|$)/i;
-
-                const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-                const roundPoint = (x, y) => ({ x: Math.round(x), y: Math.round(y) });
-                const inViewport = (x, y) => x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
-
-                const getParentElement = (el) => {
-                    if (!el || !(el instanceof Element)) return null;
-                    if (el.parentElement) return el.parentElement;
-                    const root = el.getRootNode?.();
-                    if (root instanceof ShadowRoot && root.host instanceof Element) return root.host;
-                    return null;
-                };
-
-                const isVisible = (el) => {
-                    if (!el || !(el instanceof Element)) return false;
-                    let current = el;
-                    while (current) {
-                        const style = window.getComputedStyle(current);
-                        if (
-                            style.display === 'none' ||
-                            style.visibility === 'hidden' ||
-                            style.pointerEvents === 'none' ||
-                            style.opacity === '0'
-                        ) {
-                            return false;
-                        }
-                        current = getParentElement(current);
-                    }
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width <= 0 || rect.height <= 0) return false;
-                    return rect.bottom > 0 && rect.right > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight;
-                };
-
-                const isDisabled = (el) => {
-                    if (!(el instanceof Element)) return false;
-                    return el.matches(':disabled,[aria-disabled="true"]');
-                };
-
-                const hasCloseLikeSemantics = (el) => {
-                    if (!(el instanceof Element)) return false;
-                    const text = [
-                        el.getAttribute('aria-label'),
-                        el.getAttribute('title'),
-                        el.getAttribute('name'),
-                        el.getAttribute('alt'),
-                        el.getAttribute('data-testid'),
-                        el.getAttribute('data-test'),
-                        el.id,
-                        typeof el.className === 'string' ? el.className : '',
-                    ].filter(Boolean).join(' ');
-                    return CLOSE_KEYWORDS.test(text);
-                };
-
-                const isClickableCandidate = (el) => {
-                    if (!el || !(el instanceof Element) || !isVisible(el) || isDisabled(el)) return false;
-
-                    const tag = el.tagName.toLowerCase();
-                    const role = (el.getAttribute('role') || '').toLowerCase();
-                    const type = (el.getAttribute('type') || '').toLowerCase();
-                    const tabIndex = el.getAttribute('tabindex');
-                    const style = window.getComputedStyle(el);
-
-                    if (tag === 'input' && type === 'hidden') return false;
-                    if (CLICKABLE_TAGS.has(tag)) return true;
-                    if (INTERACTIVE_ROLES.has(role)) return true;
-                    if (el.hasAttribute('href') || (tag === 'a' && !!el.getAttribute('href'))) return true;
-                    if (el.hasAttribute('onclick') || typeof el.onclick === 'function') return true;
-                    if (tabIndex !== null && tabIndex !== '-1') return true;
-                    if (el.getAttribute('contenteditable') === '' || el.getAttribute('contenteditable') === 'true') return true;
-                    if (style.cursor === 'pointer') return true;
-                    if (hasCloseLikeSemantics(el)) return true;
-
-                    return false;
-                };
-
-                const resolveClickableTarget = (startEl) => {
-                    let current = startEl;
-                    let hops = 0;
-                    while (current && hops < 8) {
-                        if (isClickableCandidate(current)) return { el: current, hops };
-                        current = getParentElement(current);
-                        hops += 1;
-                    }
-                    return null;
-                };
-
-                const pointInsideRect = (rect, preferredX, preferredY) => {
-                    const minX = rect.width <= 2 ? (rect.left + rect.right) / 2 : rect.left + 1;
-                    const maxX = rect.width <= 2 ? (rect.left + rect.right) / 2 : rect.right - 1;
-                    const minY = rect.height <= 2 ? (rect.top + rect.bottom) / 2 : rect.top + 1;
-                    const maxY = rect.height <= 2 ? (rect.top + rect.bottom) / 2 : rect.bottom - 1;
-                    return roundPoint(clamp(preferredX, minX, maxX), clamp(preferredY, minY, maxY));
-                };
-
-                let best = null;
-                let bestScore = Infinity;
-
-                const considerPoint = (sampleX, sampleY, scanRadius) => {
-                    if (!inViewport(sampleX, sampleY)) return;
-
-                    const stack = document.elementsFromPoint(sampleX, sampleY);
-                    const seen = new Set();
-
-                    for (let stackIndex = 0; stackIndex < stack.length; stackIndex += 1) {
-                        const resolved = resolveClickableTarget(stack[stackIndex]);
-                        if (!resolved) continue;
-
-                        const { el, hops } = resolved;
-                        if (seen.has(el)) continue;
-                        seen.add(el);
-
-                        const rect = el.getBoundingClientRect();
-                        const clickPoint = pointInsideRect(rect, sampleX, sampleY);
-                        const distToTarget = Math.hypot(clickPoint.x - targetX, clickPoint.y - targetY);
-                        if (distToTarget > maxRadius) continue;
-
-                        const area = Math.max(1, rect.width * rect.height);
-                        const score =
-                            distToTarget * 100 +
-                            scanRadius * 10 +
-                            stackIndex * 6 +
-                            hops * 3 +
-                            Math.min(12, Math.log(area + 1));
-
-                        if (score >= bestScore) continue;
-                        bestScore = score;
-                        best = clickPoint;
-
-                        if (distToTarget === 0 && stackIndex === 0 && hops === 0) {
-                            return true;
-                        }
-                    }
-
-                    return false;
-                };
-
-                if (considerPoint(Math.round(targetX), Math.round(targetY), 0)) {
-                    return best;
-                }
-
-                for (let radius = 6; radius <= maxRadius; radius += 6) {
-                    const steps = Math.max(8, Math.ceil((Math.PI * 2 * radius) / 10));
-                    for (let step = 0; step < steps; step += 1) {
-                        const angle = (step / steps) * Math.PI * 2;
-                        const sampleX = Math.round(targetX + Math.cos(angle) * radius);
-                        const sampleY = Math.round(targetY + Math.sin(angle) * radius);
-                        if (considerPoint(sampleX, sampleY, radius)) {
-                            return best;
-                        }
-                    }
-                }
-
-                return best || roundPoint(targetX, targetY);
-            })()
-        `).catch(() => null);
-
-        if (result && typeof result.x === "number" && typeof result.y === "number") {
-            return { x: result.x, y: result.y };
-        }
-        return { x: targetX, y: targetY };
-    }
-
-    /** Runs a browser command. Returns a result to show the model, for commands that have one. */
-    /**
-     * Runs one command on the page. Every page action passes the approval gate here first
-     * (the single execution point); `internal` marks follow-up steps of an already-approved
-     * command (e.g. the Enter after a fill).
-     */
-    async function executeCommand(cmd: any, internal = false): Promise<string | undefined> {
-        throwIfStopped();
-        if (!internal) {
-            const blocked = await gateCommand(cmd);
-            if (blocked !== null) return blocked;
-        }
-
-        if (cmd.type === "agent:fill") {
-            // Straight through the DOM: no focus or native input needed, so it works in a background tab too.
-            const result = await fillLabeledElement(currentLabels, cmd.label, cmd.text);
-            if (cmd.pressEnter && !result.startsWith("failed")) {
-                await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
-                await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
-                return `${result}; pressed Enter`;
-            }
-            return result;
-        } else if (cmd.type === "agent:select") {
-            return selectLabeledOption(currentLabels, cmd.label, cmd.option);
-        } else if (cmd.type === "agent:new-tab") {
-            await tabs.openTab(cmd.url || "about:blank");
-        } else if (cmd.type === "agent:click") {
-            const webviewInfo = await getAgentSurface();
-            if (!webviewInfo) {
-                console.error("Cannot click: no active interaction surface found");
-                return;
-            }
-            const isRendererSurface = webviewInfo.kind === "renderer";
-            let relX: number;
-            let relY: number;
-            let resolved: ResolvedLabelPoint | null = null;
-            if (cmd.label !== undefined) {
-                // Label clicks already target a hit-tested point inside the element; re-resolve
-                // it in case the layout shifted since the screenshot, otherwise use the stored point.
-                resolved = await resolveLabeledElementPoint(currentLabels, cmd.label);
-                relX = resolved?.x ?? cmd.x;
-                relY = resolved?.y ?? cmd.y;
-            } else {
-                const targetXInWc = isRendererSurface ? Math.round(webviewInfo.x + cmd.x) : cmd.x;
-                const targetYInWc = isRendererSurface ? Math.round(webviewInfo.y + cmd.y) : cmd.y;
-                const snappedPoint = await snapToNearestClickablePoint(webviewInfo.wc, targetXInWc, targetYInWc);
-                relX = isRendererSurface ? Math.round(snappedPoint.x - webviewInfo.x) : snappedPoint.x;
-                relY = isRendererSurface ? Math.round(snappedPoint.y - webviewInfo.y) : snappedPoint.y;
-            }
-            lastCursorPos = { x: relX, y: relY };
-            const clickCount = Math.max(1, Math.min(3, Math.round(Number(cmd.clickCount) || 1)));
-
-            // Clicks the interactive element at (x, y) — page CSS pixels — from JavaScript: walks up to the
-            // nearest <a>/<button>/interactive ancestor, which covers handlers delegated to a container.
-            const jsClickAt = (x: number, y: number) => webviewInfo.wc.executeJavaScript(`
-                (function() {
-                    const CLICKABLE_TAGS = new Set(['a','button','input','select','textarea','label']);
-                    let el = document.elementFromPoint(${x}, ${y});
-                    while (el && el !== document.documentElement && el !== document.body) {
-                        const tag = el.tagName.toLowerCase();
-                        const role = (el.getAttribute('role') || '').toLowerCase();
-                        if (CLICKABLE_TAGS.has(tag) || el.hasAttribute('onclick') ||
-                            role === 'button' || role === 'link' || role === 'menuitem' ||
-                            role === 'tab' || role === 'option' || role === 'checkbox') {
-                            el.click();
-                            return;
-                        }
-                        el = el.parentElement;
-                    }
-                    // Nothing semantic found — click whatever is directly at the point.
-                    const leaf = document.elementFromPoint(${x}, ${y});
-                    if (leaf) leaf.click();
-                })()
-            `).catch(() => {});
-
-            if (!webviewInfo.foreground) {
-                // Background tab: native input can't reach it, so click from JavaScript. Never
-                // focus it either — that would pull keyboard focus away from what the user is doing.
-                if (cmd.label !== undefined) {
-                    for (let i = 0; i < clickCount; i++) {
-                        if (i > 0) await resolveLabeledElementPoint(currentLabels, cmd.label); // re-arm the click probe
-                        await confirmLabeledClick(currentLabels, cmd.label);
-                    }
-                } else {
-                    const zoom = webviewInfo.wc.getZoomFactor() || 1;
-                    await jsClickAt(Math.round(relX / zoom), Math.round(relY / zoom));
-                }
-                return;
-            }
-
-            getMainWindow()?.focus();
-            webviewInfo.wc.focus();
-
-            // sendInputEvent on the TOP-LEVEL window's webContents expects PHYSICAL pixels,
-            // not CSS/logical pixels, on Windows with display scaling > 100% (this is the
-            // "renderer" surface case, e.g. clicking the new-tab page). Guest <webview>
-            // WebContents, however, interpret sendInputEvent coordinates in the webview's own
-            // (unzoomed) pixel space — scaling those by the display factor sends the native
-            // event to the wrong on-screen pixel. Note that's only the guest page's CSS-pixel
-            // space at zoom 100%.
-            const toEventPoint = (rx: number, ry: number) => {
-                const ex = isRendererSurface ? Math.round(webviewInfo.x + rx) : rx;
-                const ey = isRendererSurface ? Math.round(webviewInfo.y + ry) : ry;
-                if (!isRendererSurface) return { eventX: ex, eventY: ey, physX: ex, physY: ey };
-                const winBounds = getMainWindow()?.getBounds();
-                const display = winBounds
-                    ? electronScreen.getDisplayNearestPoint({ x: winBounds.x, y: winBounds.y })
-                    : electronScreen.getPrimaryDisplay();
-                const sf = display.scaleFactor ?? 1;
-                return { eventX: ex, eventY: ey, physX: Math.round(ex * sf), physY: Math.round(ey * sf) };
-            };
-            // Native input events — these are trusted (isTrusted=true) and work on
-            // all sites including those that reject synthetic JS events.
-            const nativeClick = async (px: number, py: number) => {
-                webviewInfo.wc.sendInputEvent({ type: 'mouseMove', x: px, y: py });
-                for (let i = 1; i <= clickCount; i++) {
-                    webviewInfo.wc.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: i });
-                    await sleepInterruptible(clickCount === 1 ? CLICK_HOLD_MS : MULTI_CLICK_HOLD_MS, 20);
-                    webviewInfo.wc.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: i });
-                }
-            };
-            const { eventX, eventY, physX, physY } = toEventPoint(relX, relY);
-
-            if (cmd.label !== undefined) {
-                // If the click doesn't visibly do anything, retry once dead centre — the
-                // hit-tested point can land on an edge that looks like the control but isn't.
-                const center = resolved && resolved.retryable &&
-                    Math.hypot(resolved.centerX - relX, resolved.centerY - relY) > 3
-                    ? { x: resolved.centerX, y: resolved.centerY } : null;
-                let tabCountBefore = -1;
-                let navigated = false;
-                const onNavigate = () => { navigated = true; };
-                if (center) {
-                    await armPageChangeWatch(currentLabels, cmd.label);
-                    tabCountBefore = (await tabs.listTabs().catch(() => [])).length;
-                    webviewInfo.wc.on('did-start-navigation', onNavigate);
-                }
-                try {
-                    await nativeClick(physX, physY);
-                    // Give the renderer time to dispatch the trusted click, then JS-click the
-                    // labelled element only if that click never reached it (see CLICK_CONFIRM_DELAY_MS:
-                    // checking too early would add a JS click on top of a late native one).
-                    await sleepInterruptible(CLICK_CONFIRM_DELAY_MS, 25);
-                    const landed = await confirmLabeledClick(currentLabels, cmd.label);
-                    console.log(landed
-                        ? `[Agent] Native click reached label ${cmd.label} at ${physX},${physY}.`
-                        : `[Agent] Native click missed label ${cmd.label} at ${physX},${physY}; clicked it from JS instead.`);
-
-                    if (center) {
-                        // Network-backed actions (add to cart) usually show a spinner or
-                        // disable the button right away, so 1s is plenty to see *something*.
-                        const changed = navigated || await waitForPageChange(currentLabels, cmd.label, 1000) || navigated;
-                        const tabOpened = !changed && (await tabs.listTabs().catch(() => [])).length !== tabCountBefore;
-                        if (!changed && !tabOpened) {
-                            const c = toEventPoint(center.x, center.y);
-                            console.log(`[Agent] Click on label ${cmd.label} changed nothing; retrying at its centre ${c.physX},${c.physY}.`);
-                            await nativeClick(c.physX, c.physY);
-                            relX = center.x;
-                            relY = center.y;
-                            lastCursorPos = { x: relX, y: relY };
-                        }
-                    }
-                } finally {
-                    if (center) {
-                        webviewInfo.wc.removeListener('did-start-navigation', onNavigate);
-                        await stopPageChangeWatch(currentLabels, cmd.label);
-                    }
-                }
-            } else {
-                // JS fallback for React/SPA event-delegation cases where the handler lives on a
-                // container rather than the leaf element. We do NOT send extra pointer/mouse
-                // events here — duplicating them can cause double-actions.
-                await jsClickAt(eventX, eventY);
-            }
-
-            emit("agent:cursor-flash", { x: Math.round(webviewInfo.x + relX), y: Math.round(webviewInfo.y + relY) });
-        } else if (cmd.type === "agent:type") {
-            const webviewInfo = await getAgentSurface();
-            if (!webviewInfo) return;
-            if (!webviewInfo.foreground) {
-                await typeInBackground(webviewInfo.wc, cmd.text, throwIfStopped);
-                if (cmd.pressEnter) {
-                    await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
-                    await pressKeyInBackground(webviewInfo.wc, "Enter");
-                }
-                return;
-            }
-            // Ensure the webview has focus so keystrokes aren't silently dropped.
-            getMainWindow()?.focus();
-            webviewInfo.wc.focus();
-
-            const KEY_CODE_MAP: Record<string, string> = {
-                '\n': 'Return', '\r': 'Return', '\t': 'Tab', ' ': 'Space',
-                '\b': 'Backspace',
-            };
-            const text = String(cmd.text ?? "");
-            const hasControlChars = /[\n\r\t\b]/.test(text);
-            if (text && !hasControlChars && await focusedOnTextField(webviewInfo.wc)) {
-                // A text field (input, textarea, contenteditable): the whole string in one
-                // insertText, which fires the `input` event React-controlled inputs and
-                // autocomplete widgets listen to. Then one key release for widgets that
-                // react to keyup instead.
-                await webviewInfo.wc.insertText(text);
-                const lastChar = [...text].pop() ?? "";
-                webviewInfo.wc.sendInputEvent({ type: 'keyUp', keyCode: KEY_CODE_MAP[lastChar] ?? lastChar } as any);
-            } else {
-                // Not a text field (a game or canvas listening for keys, e.g. Wordle), or text
-                // with Enter/Tab in it: each character as keyDown → insertText → keyUp.
-                // - keyDown/keyUp fire the keyboard events those sites listen to on
-                //   document/window; insertText() alone is invisible to them.
-                // - insertText() fires the native `input` event controlled inputs need.
-                const shouldInsertText = (char: string) => !['\n', '\r', '\t', '\b'].includes(char);
-                for (const char of text) {
-                    throwIfStopped();
-                    const keyCode = KEY_CODE_MAP[char] ?? char;
-                    webviewInfo.wc.sendInputEvent({ type: 'keyDown', keyCode } as any);
-                    if (shouldInsertText(char)) await webviewInfo.wc.insertText(char);
-                    webviewInfo.wc.sendInputEvent({ type: 'keyUp', keyCode } as any);
-                    // A tiny yield so rapid key events aren't dropped.
-                    await sleepInterruptible(KEY_GAP_MS, KEY_GAP_MS);
-                }
-            }
-            if (cmd.pressEnter) {
-                // Let input handlers (autocomplete, validation) catch up before submitting.
-                await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
-                await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
-            }
-        } else if (cmd.type === "agent:navigate") {
-            if (cmd.new_tab !== false && cmd.url !== "back") {
-                // If the URL is already open in a tab the agent may use, switch to it instead of opening a new one.
-                const switched = await tabs.switchToTab(cmd.url);
-                if (!switched) await tabs.openTab(cmd.url);
-            } else {
-                await tabs.navigate(cmd.url);
-            }
-        } else if (cmd.type === "agent:scroll") {
-            const webviewInfo = await getAgentSurface();
-            if (!webviewInfo) return;
-            if (!webviewInfo.foreground) {
-                // cmd.x/y/deltas are surface pixels in Electron's wheel convention (positive = up/left).
-                const zoom = webviewInfo.wc.getZoomFactor() || 1;
-                await scrollInBackground(webviewInfo.wc, cmd.x / zoom, cmd.y / zoom, -(cmd.deltaX ?? 0) / zoom, -(cmd.deltaY ?? 0) / zoom);
-                return;
-            }
-            // Focus both the OS window and the webContents so scroll events are routed correctly.
-            getMainWindow()?.focus();
-            webviewInfo.wc.focus();
-            // Move mouse to the scroll target first so the renderer picks the right element.
-            // sendInputEvent needs physical pixels — scale by display factor.
-            const scrollWinBounds = getMainWindow()?.getBounds();
-            const scrollDisplay = scrollWinBounds
-                ? electronScreen.getDisplayNearestPoint({ x: scrollWinBounds.x, y: scrollWinBounds.y })
-                : electronScreen.getPrimaryDisplay();
-            const scrollSf = scrollDisplay.scaleFactor ?? 1;
-            const scrollX = webviewInfo.kind === "renderer" ? Math.round(webviewInfo.x + cmd.x) : cmd.x;
-            const scrollY = webviewInfo.kind === "renderer" ? Math.round(webviewInfo.y + cmd.y) : cmd.y;
-            const scrollPhysX = Math.round(scrollX * scrollSf);
-            const scrollPhysY = Math.round(scrollY * scrollSf);
-            webviewInfo.wc.sendInputEvent({ type: 'mouseMove', x: scrollPhysX, y: scrollPhysY, movementX: 0, movementY: 0 } as any);
-            // cmd.x/y are already webview-relative — no offset subtraction needed.
-            webviewInfo.wc.sendInputEvent({ type: 'mouseWheel', x: scrollPhysX, y: scrollPhysY, deltaX: cmd.deltaX ?? 0, deltaY: cmd.deltaY ?? 0, canScroll: true } as any);
-        } else if (cmd.type === "agent:keypress") {
-            const webviewInfo = await getAgentSurface();
-            if (!webviewInfo) return;
-            if (!webviewInfo.foreground) {
-                await pressKeyInBackground(webviewInfo.wc, cmd.key);
-                console.log(`[Agent] Key pressed (background): ${cmd.key}`);
-                return;
-            }
-            // Ensure the webview has focus so key events aren't silently dropped.
-            getMainWindow()?.focus();
-            webviewInfo.wc.focus();
-
-            // Parse modifier+key combinations like "ctrl+a", "ctrl+shift+t", etc.
-            const MODIFIER_MAP: Record<string, string> = {
-                ctrl: 'control', control: 'control',
-                shift: 'shift',
-                alt: 'alt',
-                meta: 'meta', cmd: 'meta', win: 'meta',
-            };
-            const parts: string[] = String(cmd.key).toLowerCase().split('+');
-            const modifiers: string[] = [];
-            let keyCode = cmd.key; // fallback to raw value
-            if (parts.length > 1) {
-                const keyPart = parts[parts.length - 1];
-                const modParts = parts.slice(0, -1);
-                modParts.forEach(p => {
-                    if (MODIFIER_MAP[p]) modifiers.push(MODIFIER_MAP[p]);
-                });
-                // Preserve original casing of the key character
-                const originalParts = cmd.key.split('+');
-                keyCode = originalParts[originalParts.length - 1];
-            }
-
-            const eventBase = modifiers.length > 0 ? { modifiers } : {};
-
-            // Map well-known key names to their char equivalents so the `char` event
-            // (which fires the DOM `keypress` event) contains the right character.
-            // This is what React/framework handlers on sites like Amazon listen for.
-            const KEY_TO_CHAR: Record<string, string> = {
-                Return: '\r', Enter: '\r',
-                Tab: '\t',
-                Space: ' ', ' ': ' ',
-                Backspace: '\b',
-                Escape: '\x1b',
-            };
-            const charValue = KEY_TO_CHAR[keyCode] ?? (keyCode.length === 1 ? keyCode : null);
-
-            webviewInfo.wc.sendInputEvent({ type: 'keyDown', keyCode, ...eventBase } as any);
-            // The `char` event is what actually fires the DOM `keypress` event.
-            // Without it, React/jQuery handlers on many sites (e.g. Amazon search submit)
-            // never receive the keystroke.
-            if (charValue) {
-                webviewInfo.wc.sendInputEvent({ type: 'char', keyCode: charValue, ...eventBase } as any);
-            }
-            webviewInfo.wc.sendInputEvent({ type: 'keyUp',   keyCode, ...eventBase } as any);
-            console.log(`[Agent] Key pressed: ${cmd.key}${modifiers.length ? ` (modifiers: ${modifiers.join('+')})` : ''}`);
-        } else if (cmd.type === "agent:wait") {
-            const asked = toNumberIfFinite(cmd.seconds);
-            if (asked === null || asked < 0) return `failed: \`seconds\` must be a number from 0 to ${MAX_WAIT_SECONDS}`;
-            const seconds = Math.min(asked, MAX_WAIT_SECONDS);
-            console.log(`[Agent] Waiting ${seconds}s...`);
-            await sleepInterruptible(seconds * 1000, 100);
-            return seconds < asked
-                ? `waited ${seconds}s (capped: one wait is at most ${MAX_WAIT_SECONDS}s; wait again if the page still needs time)`
-                : `waited ${seconds}s`;
-        }
-    }
-
-    function getCommand(tool: ToolCall | null, winW: number, winH: number, ssW: number, ssH: number): any {
-    if (!tool) return;
-
-        let tool_arguments: any = {};
-        if (tool?.arguments) {
-            tool_arguments = typeof tool.arguments === "string"
-                ? JSON.parse(tool.arguments)
-                : tool.arguments;
-        }
-
-        let cmd: any;
-        if (tool.name === "click") {
-            // Accept either grid labels (e.g. "c12") or numeric screenshot coordinates.
-            const ssCoords = resolveScreenshotPointFromToolArgs(tool_arguments.x, tool_arguments.y, ssW, ssH);
-            const clickX = Math.round(ssCoords.x * (winW / ssW));
-            const clickY = Math.round(ssCoords.y * (winH / ssH));
-            cmd = { type: "agent:click", x: clickX, y: clickY };
-        } else if (tool.name === "type") {
-            cmd = { type: "agent:type", text: tool_arguments.text, pressEnter: tool_arguments.press_enter === true || tool_arguments.press_enter === "true" };
-        } else if (tool.name === "new-tab") {
-            cmd = { type: "agent:new-tab", url: tool_arguments.url};
-        } else if (tool.name === "navigate") {
-            cmd = { type: "agent:navigate", url: tool_arguments.url, new_tab: tool_arguments.new_tab !== false };
-        } else if (tool.name === "scroll") {
-            // Accept either grid labels or numeric screenshot coordinates.
-            const ssPos = resolveScreenshotPointFromToolArgs(tool_arguments.x, tool_arguments.y, ssW, ssH);
-            const scrollAtX = Math.round(ssPos.x * (winW / ssW));
-            const scrollAtY = Math.round(ssPos.y * (winH / ssH));
-            // delta_x/delta_y are column/row counts (can be negative).
-            // One column = winW * STEP pixels; one row = winH * STEP pixels.
-            // NOTE: Electron's sendInputEvent mouseWheel uses Chromium's internal convention
-            // which is inverted vs the web WheelEvent: positive deltaY = scroll UP.
-            // Negate so that a positive agent delta_y (meaning "scroll down") works correctly.
-            const STEP = 0.015;
-            const deltaXPx = -Math.round((tool_arguments.delta_x ?? 0) * winW * STEP);
-            const deltaYPx = -Math.round((tool_arguments.delta_y ?? 0) * winH * STEP);
-            cmd = { type: "agent:scroll", x: scrollAtX, y: scrollAtY, deltaX: deltaXPx, deltaY: deltaYPx };
-        } else if (tool.name === "keypress") {
-            cmd = { type: "agent:keypress", key: tool_arguments.key };
-        } else if (tool.name === "wait") {
-            cmd = { type: "agent:wait", seconds: tool_arguments.seconds ?? 1 };
-        } else if (tool.name === "warn") {
-            cmd = { type: "agent:warn", message: tool_arguments.message };
-        } else if (tool.name === "final_answer") {
-            cmd = { type: "agent:final_answer", text: tool_arguments.answer };
-        } else if (tool.name === "request_takeover") {
-            cmd = { type: "agent:request_takeover", reason: String(tool_arguments.reason ?? "").trim() || "Please complete this step yourself." };
-        } else if (tool.name === "write_notes") {
-            const mode = tool_arguments.mode === "replace" || tool_arguments.mode === "edit" ? tool_arguments.mode : "append";
-            cmd = { type: "agent:write_notes", text: String(tool_arguments.text ?? ""), mode, find: typeof tool_arguments.find === "string" ? tool_arguments.find : undefined };
-        } else if (tool.name === "read_notes") {
-            cmd = { type: "agent:read_notes" };
-        } else if (tool.name === "read_page") {
-            cmd = { type: "agent:read_page", maxWords: tool_arguments.max_words, wholePage: tool_arguments.whole_page === true || tool_arguments.whole_page === "true" };
-        } else if (tool.name === "request_screenshot") {
-            cmd = { type: "agent:request_screenshot" };
-        } else if (tool.name === "set_mode") {
-            cmd = { type: "agent:set_mode", mode: String(tool_arguments.mode ?? "").trim().toLowerCase() };
-        }
-        return cmd;
-    }
-
-    /** Label-mode counterpart of getCommand(): click/scroll target elements by their screenshot label.
-     * Returns `agent:invalid` (with a reason the model will see) for a label that isn't on screen. */
-    function getLabelCommand(tool: ToolCall | null, elements: LabeledElement[], winW: number, winH: number): any {
-        if (!tool) return;
-
-        let tool_arguments: any = {};
-        if (tool?.arguments) {
-            tool_arguments = typeof tool.arguments === "string"
-                ? JSON.parse(tool.arguments)
-                : tool.arguments;
-        }
-
-        const findElement = (label: unknown) => {
-            const key = String(label ?? "").trim().replace(/^\[|\]$/g, "");
-            return elements.find(e => e.label === key);
-        };
-
-        if (tool.name === "click") {
-            const el = findElement(tool_arguments.label);
-            if (!el) {
-                return { type: "agent:invalid", reason: `failed: no element with label ${JSON.stringify(tool_arguments.label)} on the current screen` };
-            }
-            return { type: "agent:click", label: el.label, x: el.cx, y: el.cy, clickCount: tool_arguments.click_count ?? 1, element: el.description };
-        }
-        if (tool.name === "fill" || tool.name === "select_option") {
-            const el = findElement(tool_arguments.label);
-            if (!el) {
-                return { type: "agent:invalid", reason: `failed: no element with label ${JSON.stringify(tool_arguments.label)} on the current screen` };
-            }
-            return tool.name === "fill"
-                ? { type: "agent:fill", label: el.label, text: String(tool_arguments.text ?? ""), pressEnter: tool_arguments.press_enter === true || tool_arguments.press_enter === "true", element: el.description }
-                : { type: "agent:select", label: el.label, option: String(tool_arguments.option ?? ""), element: el.description };
-        }
-        if (tool.name === "scroll") {
-            let anchor = { x: Math.round(winW / 2), y: Math.round(winH / 2) };
-            let element: string | undefined;
-            if (tool_arguments.label !== undefined && tool_arguments.label !== null && tool_arguments.label !== "") {
-                const el = findElement(tool_arguments.label);
-                if (!el) {
-                    return { type: "agent:invalid", reason: `failed: no element with label ${JSON.stringify(tool_arguments.label)} on the current screen` };
-                }
-                anchor = { x: el.cx, y: el.cy };
-                element = el.description;
-            }
-            const amount = toNumberIfFinite(tool_arguments.amount) ?? 0.75;
-            const direction = String(tool_arguments.direction || "down").toLowerCase();
-            // Electron's mouseWheel convention is inverted vs WheelEvent (positive = up/left), see getCommand().
-            let deltaX = 0;
-            let deltaY = 0;
-            if (direction === "down") deltaY = -Math.round(amount * winH);
-            else if (direction === "up") deltaY = Math.round(amount * winH);
-            else if (direction === "right") deltaX = -Math.round(amount * winW);
-            else if (direction === "left") deltaX = Math.round(amount * winW);
-            return { type: "agent:scroll", x: anchor.x, y: anchor.y, deltaX, deltaY, element };
-        }
-        // Remaining tools don't involve on-screen targets and translate the same way as in grid mode.
-        return getCommand(tool, winW, winH, winW, winH);
-    }
-
     let past_actions: PastAction[] = [];
-    let lastCursorPos: { x: number; y: number } | null = null;
     /** Labels from this agent's latest screenshot. */
     let currentLabels: LabelMap = new Map();
     /** How the agent sees the page; see ObservationMode. Reset at the start of each run. */
@@ -2036,6 +1119,67 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         observationMode = mode;
         // Grid targeting always works from screenshots.
         emit("agent:mode", TARGETING_MODE === "labels" ? mode : "visual");
+    }
+
+    /** What a meta tool did: its result for the model, what goes into its past-actions entry, and whether the sidebar shows it. */
+    type MetaOutcome = { result: string; parameters: Record<string, unknown>; explanation: string; announce: boolean };
+
+    /** One handler per meta command type (the registry's meta tools); the compiler checks none is missing. */
+    const metaHandlers: { [T in MetaCommand["type"]]: (cmd: Extract<MetaCommand, { type: T }>) => Promise<MetaOutcome> } = {
+        // The notes themselves aren't copied into past actions: the notepad is already in every call.
+        "agent:write_notes": async cmd => ({
+            parameters: { mode: cmd.mode, chars: cmd.text.length, ...(cmd.mode === "edit" ? { find: String(cmd.find ?? "").slice(0, 80) } : {}) },
+            result: applyNotesCommand(cmd),
+            explanation: "Updated my notes.",
+            announce: true,
+        }),
+        "agent:read_notes": async cmd => ({ result: applyNotesCommand(cmd), parameters: {}, explanation: "Read my notes.", announce: true }),
+        "agent:read_page": async cmd => ({
+            result: await applyReadPage(cmd.maxWords, cmd.wholePage),
+            parameters: {
+                ...(cmd.maxWords !== undefined ? { max_words: cmd.maxWords } : {}),
+                ...(cmd.wholePage ? { whole_page: true } : {}),
+            },
+            explanation: "Read the page's text.",
+            announce: true,
+        }),
+        "agent:request_screenshot": async () => {
+            screenshotNextCall = true;
+            // The sidebar shows the one-off screenshot like a mode switch.
+            if (observationMode !== "visual") emit("agent:mode", "screenshot");
+            return {
+                result: observationMode === "visual"
+                    ? "you're in visual mode, so every step already has a screenshot"
+                    : "your next step includes a screenshot (this time only)",
+                parameters: {},
+                explanation: "Asked to see the page.",
+                announce: true,
+            };
+        },
+        "agent:set_mode": async cmd => {
+            setObservationMode(cmd.mode);
+            return {
+                result: cmd.mode === "visual"
+                    ? "visual mode: every step now has a labelled screenshot"
+                    : "DOM mode: steps now have a text snapshot of the page, no screenshot",
+                parameters: { mode: cmd.mode },
+                explanation: "Changed how I see the page.",
+                announce: true,
+            };
+        },
+        // The takeover shows its own lines in the sidebar.
+        "agent:request_takeover": async cmd => ({
+            result: await gate.requestTakeover(cmd.reason, "model"),
+            parameters: { reason: cmd.reason },
+            explanation: "Handed control to the user.",
+            announce: false,
+        }),
+    };
+
+    function runMetaCommand(cmd: MetaCommand): Promise<MetaOutcome> {
+        // `metaHandlers[cmd.type]` takes exactly this command's type; TS can't correlate the two by itself.
+        const handler = metaHandlers[cmd.type] as (cmd: MetaCommand) => Promise<MetaOutcome>;
+        return handler(cmd);
     }
 
     let agentStopped = false;
@@ -2056,10 +1200,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     function setAgentStopped(v: boolean) {
         agentStopped = v;
-        if (v && pendingApprovalAbortController) {
-            pendingApprovalAbortController.abort();
-            pendingApprovalAbortController = null;
-        }
+        if (v) gate.abortPending();
         if (v && pendingFetchAbortController) {
             pendingFetchAbortController.abort();
             pendingFetchAbortController = null;
@@ -2156,7 +1297,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    type PastAction = { tool: string; parameters: any; explanation: string; result?: string };
+    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string };
 
     /** Strips per-render state (checked/expanded/value/selected text/...) from an element's
      * description so the same physical element still matches itself across renders even as
@@ -2231,9 +1372,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
         agentRunning = true;
         lastOwnTabId = undefined;
-        gateFiredThisRun = false;
-        lastPageSafety = null;
-        lastSensitiveLabels = new Map();
+        gate.resetForRun();
         throwIfStopped();
         let finalAnswer = "";
         let currentTaskIndex = 0;
@@ -2288,7 +1427,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 let currentTask = tasks[taskIndex];
         
                 past_actions = [];
-                lastCursorPos = null;
+                executor.resetCursor();
                 let overridePrompt: string | null = null;
                 let iterationCount = 0;
                 let supervisorInterventions = 0;
@@ -2368,51 +1507,26 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             throw new Error("Agent action endpoint returned no response.");
                         }
 
-                        let tool = response?.tool || null;
+                        const tool = response.tool;
                         console.log("Agent selected tool:", tool);
 
-                        // Model mistakes (no tool call, malformed arguments, unknown tool, bad
+                        // Model mistakes (no tool call, malformed or invalid arguments, unknown tool, bad
                         // coordinates) are fed back as the step's result so it can correct itself
-                        // (PLAN.md 2.7). Only a run of them in a row ends the run.
-                        let mistake: string | null = null;
-                        let tool_arguments: any = {};
-                        let cmd: any;
-                        if (!tool) {
-                            mistake = `failed: your reply had no tool call${response.reply ? ` (you wrote: ${JSON.stringify(response.reply.slice(0, 200))})` : ""}. Every step must be exactly one tool call.`;
-                        } else {
-                            try {
-                                if (tool.arguments) {
-                                    tool_arguments = typeof tool.arguments === "string" ? JSON.parse(tool.arguments) : tool.arguments;
-                                }
-                                if (!tool_arguments || typeof tool_arguments !== "object" || Array.isArray(tool_arguments)) {
-                                    throw new Error("arguments must be a JSON object");
-                                }
-                            } catch (error) {
-                                tool_arguments = {};
-                                mistake = `failed: the arguments of ${tool.name} were not valid JSON (${error instanceof Error ? error.message : String(error)}). Send the call again with a valid JSON object.`;
-                            }
-                            if (!mistake) {
-                                try {
-                                    cmd = TARGETING_MODE === "labels"
-                                        ? getLabelCommand(tool, elements, winW, winH)
-                                        : getCommand(tool, winW, winH, ssW, ssH);
-                                    if (!cmd) mistake = `failed: there is no tool named ${JSON.stringify(tool.name)}. Use one of the tools you were given.`;
-                                } catch (error) {
-                                    mistake = `failed: ${error instanceof Error ? error.message : String(error)}`;
-                                }
-                            }
-                        }
-                        if (mistake || !tool) {
-                            mistake ??= "failed: your reply had no tool call. Every step must be exactly one tool call.";
+                        // (PLAN.md 2.7, 3.3). Only a run of them in a row ends the run.
+                        const parsed = TOOL_REGISTRY.parseCall(tool, response.reply, { elements, winW, winH, ssW, ssH });
+                        if (parsed.status === "mistake") {
                             consecutiveMistakes++;
-                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${mistake}`);
+                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${parsed.message}`);
                             if (consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
-                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${mistake})`);
+                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${parsed.message})`);
                             }
-                            past_actions.push({ tool: tool?.name ?? "(none)", parameters: {}, explanation: "Invalid step.", result: mistake });
+                            past_actions.push({ tool: parsed.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: parsed.message });
                             continue;
                         }
                         consecutiveMistakes = 0;
+                        const toolName = parsed.tool.name;
+                        const tool_arguments = parsed.args;
+                        const givenExplanation = typeof tool_arguments.explanation === "string" ? tool_arguments.explanation : "";
 
                         // An inline `note` on an action goes straight into the notepad, so the agent can
                         // record what it saw on this screen without spending a step on write_notes.
@@ -2420,160 +1534,114 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         const { note: rawNote, ...actionArgs } = tool_arguments;
                         const inlineNote = typeof rawNote === "string" ? rawNote.trim() : "";
                         let noteFailure: string | undefined;
-                        if (inlineNote && cmd.type !== "agent:write_notes" && cmd.type !== "agent:read_notes") {
+                        if (inlineNote && toolName !== "write_notes" && toolName !== "read_notes") {
                             const noteResult = applyNotesCommand({ type: "agent:write_notes", text: inlineNote, mode: "append" });
                             if (noteResult.startsWith("failed")) noteFailure = `note not saved: ${noteResult}`;
                         }
 
-                        if (cmd.type === "agent:invalid") {
-                            // Feed the mistake back to the model instead of aborting the run.
-                            console.warn(`[Agent] ${cmd.reason}`);
+                        if (parsed.status === "failed") {
+                            // A well-formed call that can't be carried out (its label isn't on screen):
+                            // fed back as the step's result; not counted as a mistake.
+                            console.warn(`[Agent] ${parsed.message}`);
                             past_actions.push({
-                                tool: tool.name,
+                                tool: toolName,
                                 parameters: actionArgs,
-                                explanation: tool_arguments.explanation || "No explanation provided.",
-                                result: noteFailure ? `${cmd.reason}; ${noteFailure}` : cmd.reason,
+                                explanation: givenExplanation || "No explanation provided.",
+                                result: noteFailure ? `${parsed.message}; ${noteFailure}` : parsed.message,
                             });
                             continue;
                         }
+                        const { call } = parsed;
 
-                        if (cmd.type === "agent:final_answer") {
-                            console.log("Agent final answer:", cmd.text);
-                            const answer = humanizeFinalAnswer(cmd.text || "");
-                            const isLastTask = taskIndex === tasks.length - 1;
+                        if (call.kind === "end") {
+                            const cmd = call.command;
+                            if (cmd.type === "agent:final_answer") {
+                                console.log("Agent final answer:", cmd.text);
+                                const answer = humanizeFinalAnswer(cmd.text || "");
+                                const isLastTask = taskIndex === tasks.length - 1;
 
-                            // Before finishing the whole run, check the answer covers the whole
-                            // request — not just the latest message or the current step.
-                            if (isLastTask && completionRejections < MAX_COMPLETION_REJECTIONS) {
-                                const check = await checkCompletion(instruction, answer);
-                                if (check && !check.complete) {
-                                    completionRejections++;
-                                    const remaining = check.remaining?.trim() || "part of the request";
-                                    console.log(`[Agent] Final answer rejected (${completionRejections}/${MAX_COMPLETION_REJECTIONS}); remaining: ${remaining}`);
-                                    applyNotesCommand({ type: "agent:write_notes", mode: "append", text: `NOT DONE YET — still to do: ${remaining}` });
-                                    past_actions.push({
-                                        tool: "final_answer",
-                                        parameters: {},
-                                        explanation: "Tried to finish.",
-                                        result: `rejected: the request isn't fully done. Still to do: ${remaining}. Continue with that, then give the final answer.`,
-                                    });
-                                    emit("agent:action", `Not finished yet — still to do: ${remaining}`);
-                                    // The rest may belong to the whole request rather than this step.
-                                    if (tasks.length > 1) overridePrompt = `Finish the overall request. Still to do: ${remaining}`;
-                                    continue;
+                                // Before finishing the whole run, check the answer covers the whole
+                                // request — not just the latest message or the current step.
+                                if (isLastTask && completionRejections < MAX_COMPLETION_REJECTIONS) {
+                                    const check = await checkCompletion(instruction, answer);
+                                    if (check && !check.complete) {
+                                        completionRejections++;
+                                        const remaining = check.remaining?.trim() || "part of the request";
+                                        console.log(`[Agent] Final answer rejected (${completionRejections}/${MAX_COMPLETION_REJECTIONS}); remaining: ${remaining}`);
+                                        applyNotesCommand({ type: "agent:write_notes", mode: "append", text: `NOT DONE YET — still to do: ${remaining}` });
+                                        past_actions.push({
+                                            tool: "final_answer",
+                                            parameters: {},
+                                            explanation: "Tried to finish.",
+                                            result: `rejected: the request isn't fully done. Still to do: ${remaining}. Continue with that, then give the final answer.`,
+                                        });
+                                        emit("agent:action", `Not finished yet — still to do: ${remaining}`);
+                                        // The rest may belong to the whole request rather than this step.
+                                        if (tasks.length > 1) overridePrompt = `Finish the overall request. Still to do: ${remaining}`;
+                                        continue;
+                                    }
                                 }
-                            }
 
-                            finalAnswer = answer;
-                            // Tick the step off in the notepad's plan checklist.
-                            if (tasks.length > 1) {
-                                const box = `[ ] ${taskIndex + 1}. `;
-                                const done = `Step ${taskIndex + 1} done: ${answer.replace(/\s+/g, " ").slice(0, 160)}`;
-                                // Only in this run's plan, the last PLAN block (an earlier request may have left its own).
-                                const planStart = agentNotes.lastIndexOf("PLAN (");
-                                const boxAt = planStart === -1 ? -1 : agentNotes.indexOf(box, planStart);
-                                if (boxAt !== -1) {
-                                    setAgentNotes(`${agentNotes.slice(0, boxAt)}[x] ${taskIndex + 1}. ${agentNotes.slice(boxAt + box.length)}\n${done}`);
-                                } else {
-                                    applyNotesCommand({ type: "agent:write_notes", mode: "append", text: done });
+                                finalAnswer = answer;
+                                // Tick the step off in the notepad's plan checklist.
+                                if (tasks.length > 1) {
+                                    const box = `[ ] ${taskIndex + 1}. `;
+                                    const done = `Step ${taskIndex + 1} done: ${answer.replace(/\s+/g, " ").slice(0, 160)}`;
+                                    // Only in this run's plan, the last PLAN block (an earlier request may have left its own).
+                                    const planStart = agentNotes.lastIndexOf("PLAN (");
+                                    const boxAt = planStart === -1 ? -1 : agentNotes.indexOf(box, planStart);
+                                    if (boxAt !== -1) {
+                                        setAgentNotes(`${agentNotes.slice(0, boxAt)}[x] ${taskIndex + 1}. ${agentNotes.slice(boxAt + box.length)}\n${done}`);
+                                    } else {
+                                        applyNotesCommand({ type: "agent:write_notes", mode: "append", text: done });
+                                    }
                                 }
+                                if (isLastTask) {
+                                    return finalAnswer; // If this is the last task, we can finish immediately without waiting for the next loop iteration.
+                                }
+                                break; // Otherwise, break to move on to the next task (if any).
                             }
-                            if (isLastTask) {
-                                return finalAnswer; // If this is the last task, we can finish immediately without waiting for the next loop iteration.
-                            }
-                            break; // Otherwise, break to move on to the next task (if any).
-                        }
-
-                        if (cmd.type === "agent:warn") {
                             console.log("Agent warning:", cmd.message);
                             emit("agent:warn", cmd.message || "Agent returned a warning.");
                             return finalAnswer;
                         }
 
-                        if (cmd.type === "agent:write_notes" || cmd.type === "agent:read_notes") {
-                            // Notepad tools don't touch the page, so skip the browser action, the
-                            // repetition check and the DOM wait. The notes themselves aren't copied
-                            // into past actions: the notepad is already in every call.
-                            const notesResult = applyNotesCommand(cmd);
-                            console.log(`[Agent] ${tool.name}: ${notesResult}`);
-                            const notesExplanation = tool_arguments.explanation || (cmd.type === "agent:read_notes" ? "Read my notes." : "Updated my notes.");
+                        if (call.kind === "meta") {
+                            // Meta tools (notepad, read_page, how the next step sees the page, takeover)
+                            // don't act on the page, so they skip the approval gate, the repetition
+                            // check and the settle wait.
+                            const outcome = await runMetaCommand(call.command);
+                            console.log(`[Agent] ${toolName}: ${outcome.result}`);
+                            const metaExplanation = givenExplanation || outcome.explanation;
                             past_actions.push({
-                                tool: tool.name,
-                                parameters: cmd.type === "agent:write_notes" ? { mode: cmd.mode, chars: cmd.text.length, ...(cmd.mode === "edit" ? { find: String(cmd.find ?? "").slice(0, 80) } : {}) } : {},
-                                explanation: notesExplanation,
-                                result: notesResult,
+                                tool: toolName,
+                                parameters: outcome.parameters,
+                                explanation: metaExplanation,
+                                result: noteFailure ? `${outcome.result}; ${noteFailure}` : outcome.result,
                             });
-                            emit("agent:action", notesExplanation);
+                            if (outcome.announce) emit("agent:action", metaExplanation);
                             continue;
                         }
-
-                        if (cmd.type === "agent:read_page") {
-                            // Reading doesn't change the page, so like the notepad tools it skips the
-                            // browser action, the repetition check and the DOM wait.
-                            const readResult = await applyReadPage(cmd.maxWords, cmd.wholePage);
-                            console.log(`[Agent] read_page: ${readResult}`);
-                            const readExplanation = tool_arguments.explanation || "Read the page's text.";
-                            past_actions.push({
-                                tool: tool.name,
-                                parameters: {
-                                    ...(cmd.maxWords !== undefined ? { max_words: cmd.maxWords } : {}),
-                                    ...(cmd.wholePage ? { whole_page: true } : {}),
-                                },
-                                explanation: readExplanation,
-                                result: noteFailure ? `${readResult}; ${noteFailure}` : readResult,
-                            });
-                            emit("agent:action", readExplanation);
-                            continue;
-                        }
-
-                        if (cmd.type === "agent:request_screenshot" || cmd.type === "agent:set_mode") {
-                            // Only changes how the next step sees the page, so like the notepad tools it skips the
-                            // browser action, the repetition check and the DOM wait.
-                            let modeResult: string;
-                            if (cmd.type === "agent:request_screenshot") {
-                                screenshotNextCall = true;
-                                // The sidebar shows the one-off screenshot like a mode switch.
-                                if (observationMode !== "visual") emit("agent:mode", "screenshot");
-                                modeResult = observationMode === "visual"
-                                    ? "you're in visual mode, so every step already has a screenshot"
-                                    : "your next step includes a screenshot (this time only)";
-                            } else if (cmd.mode === "dom" || cmd.mode === "visual") {
-                                setObservationMode(cmd.mode);
-                                modeResult = cmd.mode === "visual"
-                                    ? "visual mode: every step now has a labelled screenshot"
-                                    : "DOM mode: steps now have a text snapshot of the page, no screenshot";
-                            } else {
-                                modeResult = `failed: unknown mode ${JSON.stringify(cmd.mode)}; use "dom" or "visual"`;
-                            }
-                            console.log(`[Agent] ${tool.name}: ${modeResult}`);
-                            const modeExplanation = tool_arguments.explanation || (cmd.type === "agent:request_screenshot" ? "Asked to see the page." : "Changed how I see the page.");
-                            past_actions.push({ tool: tool.name, parameters: cmd.type === "agent:set_mode" ? { mode: cmd.mode } : {}, explanation: modeExplanation, result: modeResult });
-                            emit("agent:action", modeExplanation);
-                            continue;
-                        }
-
-                        if (cmd.type === "agent:request_takeover") {
-                            const takeoverResult = await requestUserTakeover(cmd.reason, "model");
-                            past_actions.push({ tool: tool.name, parameters: { reason: cmd.reason }, explanation: tool_arguments.explanation || "Handed control to the user.", result: takeoverResult });
-                            continue;
-                        }
+                        const cmd: ActionCommand = call.command;
 
                         throwIfStopped();
 
-                        // The model's own risk flag feeds the approval gate.
-                        if (tool_arguments.risk !== undefined) cmd.risk = tool_arguments.risk;
                         console.log("Executing command:", cmd);
                         // Watch the page for changes from before the action, so ones that happen
                         // instantly are seen by the settle wait below (pageActivity.ts).
                         if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
                         // fill / select_option report what the field now holds, so the agent can check without a screenshot.
-                        let actionResult: string | undefined = await executeCommand(cmd);
+                        const executed = await executor.execute(cmd);
+                        let actionResult = executed.result;
                         const actionEndedAt = Date.now();
                         throwIfStopped();
 
                         // After a click, capture what element is now focused so the LLM
                         // can confirm the click landed on a search/input box and won't re-click it.
-                        if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
+                        // Not when the approval gate held the action back: its result says why.
+                        if (!executed.ran) {
+                            // Nothing happened on the page.
+                        } else if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
                             // Report where the scroll ended up (keys like PageDown/Space/End scroll too),
                             // so the agent knows what it has already looked at.
                             const surface = await getAgentSurface();
@@ -2625,10 +1693,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             }
                         }
 
-                        const explanation = tool_arguments.explanation || "No explanation provided.";
+                        const explanation = givenExplanation || "No explanation provided.";
+                        const element = "element" in cmd ? cmd.element : undefined;
                         const pushedAction: PastAction = {
-                            tool: tool.name,
-                            parameters: cmd.element ? { ...actionArgs, element: cmd.element } : actionArgs,
+                            tool: toolName,
+                            parameters: element ? { ...actionArgs, element } : actionArgs,
                             explanation,
                             ...(actionResult !== undefined || noteFailure
                                 ? { result: [actionResult, noteFailure].filter(Boolean).join("; ") }

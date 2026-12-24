@@ -1,0 +1,58 @@
+/**
+ * Commands the tool registry builds from a model's tool call. Each tool's `toCommand`
+ * produces one of these; the executor (page actions), the meta-tool handlers and the
+ * loop (end tools) consume them. Replaces the old, unused `AgentCommand` type.
+ */
+
+/** The model's own "this may be sensitive" flag, read by the approval gate (PLAN.md 1.2). */
+type Risky = { risk?: boolean };
+
+export type ClickCommand = Risky & {
+    type: "agent:click";
+    /** Surface (page CSS) pixels. For label clicks, the hit-tested point stored at extraction time. */
+    x: number;
+    y: number;
+    /** 1–3 (double / triple click). */
+    clickCount: number;
+    /** Label mode: the element's label, re-resolved right before clicking. */
+    label?: string;
+    /** Label mode: the element's description (approval card, loop detection). */
+    element?: string;
+};
+export type TypeCommand = Risky & { type: "agent:type"; text: string; pressEnter: boolean };
+export type FillCommand = Risky & { type: "agent:fill"; label: string; text: string; pressEnter: boolean; element: string };
+export type SelectCommand = Risky & { type: "agent:select"; label: string; option: string; element: string };
+export type KeypressCommand = Risky & { type: "agent:keypress"; key: string };
+export type NavigateCommand = Risky & { type: "agent:navigate"; url: string; newTab: boolean };
+/** x/y and the deltas are surface pixels; deltas use Electron's mouseWheel convention (positive = up/left). */
+export type ScrollCommand = { type: "agent:scroll"; x: number; y: number; deltaX: number; deltaY: number; element?: string };
+export type WaitCommand = { type: "agent:wait"; seconds: number };
+
+/** Page actions: they pass the approval gate and run in the executor, then the page is left to settle. */
+export type ActionCommand =
+    | ClickCommand | TypeCommand | FillCommand | SelectCommand
+    | KeypressCommand | NavigateCommand | ScrollCommand | WaitCommand;
+
+export type NotesMode = "append" | "replace" | "edit";
+export type WriteNotesCommand = { type: "agent:write_notes"; text: string; mode: NotesMode; find?: string };
+export type ReadNotesCommand = { type: "agent:read_notes" };
+export type ReadPageCommand = { type: "agent:read_page"; maxWords?: number; wholePage: boolean };
+export type RequestScreenshotCommand = { type: "agent:request_screenshot" };
+export type SetModeCommand = { type: "agent:set_mode"; mode: "dom" | "visual" };
+export type RequestTakeoverCommand = { type: "agent:request_takeover"; reason: string };
+
+/** Meta tools: no page action, no approval gate, no settle wait; they run at once. */
+export type MetaCommand =
+    | WriteNotesCommand | ReadNotesCommand | ReadPageCommand
+    | RequestScreenshotCommand | SetModeCommand | RequestTakeoverCommand;
+
+export type FinalAnswerCommand = { type: "agent:final_answer"; text: string };
+export type WarnCommand = { type: "agent:warn"; message: string };
+
+/** End tools: they finish the current task or the run (handled by the loop). */
+export type EndCommand = FinalAnswerCommand | WarnCommand;
+
+export type ToolCommand = ActionCommand | MetaCommand | EndCommand;
+
+export type ToolKind = "action" | "meta" | "end";
+export type CommandOfKind = { action: ActionCommand; meta: MetaCommand; end: EndCommand };
