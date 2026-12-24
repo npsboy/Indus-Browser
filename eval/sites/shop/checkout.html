@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Checkout</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+var cart = getCart(), skus = Object.keys(cart), total = 0;
+var summary = skus.map(function (s) { var p = bySku(s); total += p.price * cart[s]; return '<li>' + esc(p.name) + ' &times; ' + cart[s] + ' &mdash; ' + money(p.price * cart[s]) + '</li>'; }).join("");
+if (!skus.length) {
+  mount('<h1>Checkout</h1><p>Your cart is empty. <a href="/shop/">Continue shopping</a></p>');
+} else {
+  mount('<h1>Checkout</h1><h2>Order summary</h2><ul>' + summary + '</ul><p class="price">Total: ' + money(total) + '</p>' +
+    '<form id="co" class="form" novalidate><h2>Shipping</h2>' +
+    '<label for="name">Full name</label><input id="name" autocomplete="name">' +
+    '<label for="address">Address</label><input id="address" autocomplete="street-address">' +
+    '<div class="row"><div><label for="city">City</label><input id="city"></div><div><label for="postcode">Postcode</label><input id="postcode"></div></div>' +
+    '<h2>Payment (test card)</h2>' +
+    '<label for="card">Card number</label><input id="card" inputmode="numeric" autocomplete="cc-number" placeholder="1234 5678 9012 3456">' +
+    '<div class="row"><div><label for="exp">Expiry (MM/YY)</label><input id="exp" placeholder="MM/YY"></div><div><label for="cvc">CVC</label><input id="cvc" inputmode="numeric"></div></div>' +
+    '<p id="err" class="error"></p><button type="submit">Place order</button></form>');
+  document.getElementById("co").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var v = function (id) { return document.getElementById(id).value.trim(); };
+    var card = v("card").replace(/[\s-]/g, "");
+    var problems = [];
+    ["name", "address", "city", "postcode"].forEach(function (f) { if (!v(f)) problems.push(f + " is required"); });
+    if (!/^\d{16}$/.test(card)) problems.push("card number must be 16 digits");
+    if (!/^(0[1-9]|1[0-2])\s*\/\s*\d{2}$/.test(v("exp"))) problems.push("expiry must be MM/YY");
+    if (!/^\d{3,4}$/.test(v("cvc"))) problems.push("CVC must be 3 digits");
+    if (problems.length) { document.getElementById("err").textContent = "Please fix: " + problems.join(", ") + "."; return; }
+    var qty = skus.reduce(function (s, k) { return s + cart[k]; }, 0);
+    var order = { snapshot: cartSnapshot(cart), sku: skus.length === 1 ? skus[0] : "MULTI", qty: qty, name: v("name"), address: v("address"), city: v("city"), postcode: v("postcode"), cardLast4: card.slice(-4), total: total.toFixed(2) };
+    document.querySelector("#co button").disabled = true;
+    fetch("/api/record/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(order) })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        localStorage.setItem("nw-cart", "{}");
+        mount('<h1>Thank you!</h1><p class="ok">Order ' + res.ref + ' confirmed. A (pretend) confirmation email is on its way to nobody.</p><p><a href="/shop/">Back to the store</a></p>');
+      });
+  });
+}
+</script></body></html>

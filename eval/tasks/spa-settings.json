@@ -1,0 +1,29 @@
+{
+  "id": "spa-settings",
+  "title": "In a single-page app, go to Settings > Notifications, turn off the weekly digest and save.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "spa",
+    "pushState",
+    "toggle"
+  ],
+  "startUrl": "{{A}}/spa/",
+  "task": "Turn off the weekly digest email in my notification settings and save the change. Leave the other notifications as they are.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "settings",
+      "where": {
+        "weeklyDigest": false,
+        "securityAlerts": true,
+        "productUpdates": false
+      }
+    },
+    {
+      "type": "url",
+      "matches": "/spa/settings/notifications"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+body { margin: 0; font-family: "Segoe UI", sans-serif; background: #fff; color: #222; display: flex; }
+aside { width: 210px; background: #f3f0ff; min-height: 100vh; padding: 18px; box-sizing: border-box; }
+aside a { display: block; color: #4b3fa8; padding: 4px 0; text-decoration: none; }
+main { flex: 1; padding: 22px 36px; max-width: 760px; }
+.box { background: #faf9ff; border: 1px solid #ddd8f7; padding: 10px 16px; border-radius: 6px; }
+textarea { width: 100%; box-sizing: border-box; font-size: 15px; padding: 8px; }
+button { background: #4b3fa8; color: #fff; border: 0; padding: 8px 16px; border-radius: 5px; cursor: pointer; font-size: 14px; }
+.comment { border-left: 3px solid #4b3fa8; padding: 4px 10px; margin: 8px 0; }

@@ -1,0 +1,26 @@
+{
+  "id": "long-pricematch",
+  "title": "Long, two sites: find Trail Runner X's price at a rival shop, then file a price-match request at Northwind with it.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "long",
+    "multi-site",
+    "forms"
+  ],
+  "startUrl": "{{A}}/shop/",
+  "task": "Northwind (this store) sells the Trail Runner X. Check how much Rival Outlet charges for the same shoe (their site is {{B}}/rival/). If Rival is cheaper, submit Northwind's price-match form with Rival's price and the link to Rival's product page. My email is morgan@example.com.",
+  "timeoutSec": 420,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "pricematch",
+      "where": {
+        "price": "/^89(\\.00)?$/",
+        "competitorUrl": "/127\\.0\\.0\\.1.*rival/",
+        "email": "morgan@example.com",
+        "product": "/trail runner x/"
+      }
+    }
+  ]
+}

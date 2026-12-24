@@ -1,0 +1,24 @@
+{
+  "id": "live-example-link",
+  "title": "Live site: follow the link on example.com and name the organisation it leads to.",
+  "smoke": false,
+  "site": "live",
+  "tags": [
+    "live-site",
+    "navigation"
+  ],
+  "startUrl": "https://example.com/",
+  "task": "Follow the link on this page and tell me which organisation's site it takes you to.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "IANA|Internet Assigned Numbers Authority"
+    },
+    {
+      "type": "url",
+      "matches": "iana\\.org",
+      "tab": "any"
+    }
+  ]
+}

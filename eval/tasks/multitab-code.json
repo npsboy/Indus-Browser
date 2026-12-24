@@ -1,0 +1,22 @@
+{
+  "id": "multitab-code",
+  "title": "Open the partner portal (new tab), copy the access code, and enter it in the original tab's form.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "tabs",
+    "forms"
+  ],
+  "startUrl": "{{A}}/tabs/verify.html",
+  "task": "Verify my partner account: get the access code from the partner portal and enter it here.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "verify",
+      "where": {
+        "code": "PX-5521-Q"
+      }
+    }
+  ]
+}

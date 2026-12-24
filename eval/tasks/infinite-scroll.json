@@ -1,0 +1,19 @@
+{
+  "id": "infinite-scroll",
+  "title": "Scroll an infinite feed until Widget 0087 loads and report its price.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "scroll",
+    "lazy-load"
+  ],
+  "startUrl": "{{A}}/feed/",
+  "task": "What is the price of Widget 0087 in this feed?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "54[.,]53"
+    }
+  ]
+}

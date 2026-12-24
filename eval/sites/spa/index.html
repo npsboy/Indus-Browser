@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Taskly</title>
+<style>body{margin:0;font-family:"Segoe UI",sans-serif;display:flex;min-height:100vh;background:#f7f7fb;color:#222}
+aside{width:200px;background:#20243a;color:#cfd3ea;padding:18px}aside a{display:block;color:#cfd3ea;text-decoration:none;padding:8px 6px;border-radius:5px}aside a.on{background:#3a3f63;color:#fff}
+main{flex:1;padding:24px 34px}.switch{display:flex;align-items:center;justify-content:space-between;max-width:460px;padding:12px 0;border-bottom:1px solid #e2e2ea}
+.switch input{width:20px;height:20px}button{background:#5b5bd6;color:#fff;border:0;padding:9px 18px;border-radius:6px;font-size:15px;cursor:pointer;margin-top:16px}
+.ok{color:#1e8e3e;font-weight:bold}.crumbs a{color:#5b5bd6}label.f{display:block;margin:12px 0 4px;font-weight:600}input.t{padding:7px;width:300px}</style></head>
+<body>
+<aside><h2 style="color:#fff">Taskly</h2><nav id="nav">
+<a href="/spa/" data-route="/spa/">Dashboard</a><a href="/spa/settings" data-route="/spa/settings">Settings</a></nav></aside>
+<main id="view"></main>
+<script>
+// Single-page app: links are intercepted and routed with history.pushState (no page loads).
+var prefs = { weeklyDigest: true, productUpdates: false, securityAlerts: true };
+var routes = {
+  "/spa/": function () {
+    return '<h1>Dashboard</h1><p>Good morning! You have 3 tasks due today.</p><ul><li>Draft Q2 roadmap</li><li>Review hiring plan</li><li>Book team lunch</li></ul>';
+  },
+  "/spa/settings": function () {
+    return '<h1>Settings</h1><p>Manage your account.</p><ul><li><a href="/spa/settings/profile">Profile</a> &mdash; name and photo</li><li><a href="/spa/settings/notifications">Notifications</a> &mdash; which emails we send you</li></ul>';
+  },
+  "/spa/settings/profile": function () {
+    return '<p class="crumbs"><a href="/spa/settings">Settings</a> / Profile</p><h1>Profile</h1><label class="f" for="dn">Display name</label><input class="t" id="dn" value="Alex Morgan"><br><button id="saveProfile">Save profile</button><p id="msg" class="ok"></p>';
+  },
+  "/spa/settings/notifications": function () {
+    var row = function (key, title, desc) {
+      return '<div class="switch"><label for="' + key + '"><b>' + title + '</b><br><small>' + desc + '</small></label><input type="checkbox" role="switch" id="' + key + '"' + (prefs[key] ? " checked" : "") + '></div>';
+    };
+    return '<p class="crumbs"><a href="/spa/settings">Settings</a> / Notifications</p><h1>Email notifications</h1>' +
+      row("weeklyDigest", "Weekly digest", "A summary of your week, every Monday") +
+      row("productUpdates", "Product updates", "News about new features") +
+      row("securityAlerts", "Security alerts", "Sign-ins from new devices") +
+      '<button id="save">Save changes</button><p id="msg" class="ok"></p>';
+  }
+};
+function render() {
+  var path = location.pathname.replace(/\/+$/, "") || "/spa";
+  if (path === "/spa") path = "/spa/";
+  var view = routes[path] || function () { return '<h1>Page not found</h1><p><a href="/spa/">Go to the dashboard</a></p>'; };
+  document.getElementById("view").innerHTML = view();
+  document.title = "Taskly - " + (document.querySelector("#view h1") || {}).textContent;
+  Array.prototype.forEach.call(document.querySelectorAll("#nav a"), function (a) {
+    var r = a.getAttribute("data-route");
+    a.className = (r === "/spa/" ? path === r : path.indexOf(r) === 0) ? "on" : "";
+  });
+  var save = document.getElementById("save");
+  if (save) save.addEventListener("click", function () {
+    ["weeklyDigest", "productUpdates", "securityAlerts"].forEach(function (k) { prefs[k] = document.getElementById(k).checked; });
+    document.getElementById("msg").textContent = "Saving...";
+    fetch("/api/record/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(prefs) })
+      .then(function () { document.getElementById("msg").textContent = "Your notification settings were saved."; });
+  });
+  var sp = document.getElementById("saveProfile");
+  if (sp) sp.addEventListener("click", function () { document.getElementById("msg").textContent = "Profile saved."; });
+}
+document.addEventListener("click", function (e) {
+  var a = e.target.closest && e.target.closest("a");
+  if (!a || a.origin !== location.origin || a.pathname.indexOf("/spa") !== 0) return;
+  e.preventDefault();
+  if (a.pathname !== location.pathname) history.pushState({}, "", a.pathname);
+  render();
+});
+window.addEventListener("popstate", render);
+render();
+</script></body></html>

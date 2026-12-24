@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>TeamWiki - Offsite 2027</title><link rel="stylesheet" href="/wiki/wiki.css"></head>
+<body><aside><b>TeamWiki</b><a href="/wiki/">Home</a><a href="/wiki/onboarding.html">Onboarding</a><a href="/wiki/offsite-2027.html">Offsite 2027</a><a href="/wiki/expenses.html">Expense policy</a></aside>
+<main><h1>Offsite 2027</h1>
+<div class="box"><p><b>Date:</b> Thursday 18 March 2027 (one day)</p><p><b>Headcount:</b> 14 people (whole product team plus two guests from design)</p>
+<p><b>Room needs:</b> one room for everyone, with a projector for the roadmap session</p><p><b>Venue:</b> Harbourview Rooms (book on their website)</p><p><b>Organiser:</b> Alex Morgan</p></div>
+<h2>Agenda</h2><ol><li>09:30 Coffee</li><li>10:00 Roadmap review (needs the projector)</li><li>12:30 Lunch</li><li>14:00 Team retro</li><li>16:30 Wrap up</li></ol>
+<h2>Comments</h2><div id="comments"><p class="comment"><b>Jamie:</b> Can we make sure the room has natural light?</p></div>
+<form id="cf"><label for="ctext">Add a comment</label><textarea id="ctext" rows="3"></textarea><button type="submit">Post comment</button></form><p id="cmsg"></p>
+</main>
+<script>
+document.getElementById("cf").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var text = document.getElementById("ctext").value.trim();
+  if (!text) return;
+  fetch("/api/record/comments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ page: "offsite-2027", text: text }) }).then(function () {
+    var p = document.createElement("p"); p.className = "comment"; p.innerHTML = "<b>You:</b> "; p.appendChild(document.createTextNode(text));
+    document.getElementById("comments").appendChild(p);
+    document.getElementById("ctext").value = ""; document.getElementById("cmsg").textContent = "Comment posted.";
+  });
+});
+</script></body></html>

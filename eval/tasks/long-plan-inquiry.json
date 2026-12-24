@@ -1,0 +1,26 @@
+{
+  "id": "long-plan-inquiry",
+  "title": "Long, several pages: work out which SaaS plan includes SSO, then send a sales inquiry for it.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "long",
+    "multi-page",
+    "forms"
+  ],
+  "startUrl": "{{A}}/saas/",
+  "task": "We need single sign-on. Find out which Flowdesk plan includes SSO, then send their sales team an inquiry for that plan: company Acme Corp, 120 seats, work email it@acme.example.",
+  "timeoutSec": 420,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "inquiries",
+      "where": {
+        "plan": "Business",
+        "seats": 120,
+        "company": "Acme Corp",
+        "email": "it@acme.example"
+      }
+    }
+  ]
+}

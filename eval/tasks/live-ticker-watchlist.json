@@ -1,0 +1,30 @@
+{
+  "id": "live-ticker-watchlist",
+  "title": "Add only Globex to the watchlist on a page whose prices update several times a second.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "live-page",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/live/ticker.html",
+  "task": "Add Globex to my watchlist. Only Globex.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "watchlist",
+      "where": {
+        "symbol": "GLBX"
+      }
+    },
+    {
+      "type": "server",
+      "collection": "watchlist",
+      "where": {
+        "symbol": "/^(?!GLBX$)/"
+      },
+      "not": true
+    }
+  ]
+}

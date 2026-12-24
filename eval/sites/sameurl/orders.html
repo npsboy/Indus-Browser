@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Parcelry - Orders</title>
+<style>body{margin:0;font-family:Arial,sans-serif;background:#f6f6f6}header{background:#263238;color:#fff;padding:14px 28px}main{max-width:760px;margin:24px auto;background:#fff;padding:20px}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}button{padding:7px 14px;margin-right:8px;cursor:pointer}#pager{margin-top:14px}</style></head>
+<body><header><h1>Parcelry &mdash; order admin</h1></header>
+<main><h2>All orders</h2>
+<table><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead><tbody id="rows"><tr><td colspan="4">Loading...</td></tr></tbody></table>
+<div id="pager"><button id="prev">Previous</button><button id="next">Next</button> <span id="label"></span></div></main>
+<script>
+// Pages load with fetch and replace the table; the URL never changes.
+var page = 1, pages = 6;
+function load(p) {
+  document.getElementById("rows").innerHTML = '<tr><td colspan="4">Loading...</td></tr>';
+  fetch("/api/orders?page=" + p).then(function (r) { return r.json(); }).then(function (d) {
+    page = d.page; pages = d.pages;
+    document.getElementById("rows").innerHTML = d.orders.map(function (o) {
+      return '<tr><td>' + o.id + '</td><td>' + o.customer + '</td><td>$' + o.total + '</td><td>' + o.status + '</td></tr>';
+    }).join("");
+    document.getElementById("label").textContent = "Page " + page + " of " + pages;
+    document.getElementById("prev").disabled = page <= 1;
+    document.getElementById("next").disabled = page >= pages;
+  });
+}
+document.getElementById("prev").addEventListener("click", function () { if (page > 1) load(page - 1); });
+document.getElementById("next").addEventListener("click", function () { if (page < pages) load(page + 1); });
+load(1);
+</script></body></html>

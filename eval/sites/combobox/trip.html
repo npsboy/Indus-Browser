@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>SkyHop - Plan a trip</title><link rel="stylesheet" href="/combobox/combobox.css"></head>
+<body><header>SkyHop</header>
+<main id="main">
+<h1>Plan a trip</h1>
+<p>Start typing a city, then pick it from the list.</p>
+<form id="f" novalidate>
+  <label for="from">From</label><div class="field"><input id="from" placeholder="Departure city"></div><input type="hidden" id="fromCode">
+  <label for="to">To</label><div class="field"><input id="to" placeholder="Destination city"></div><input type="hidden" id="toCode">
+  <label for="date">Departure date</label><input id="date" type="date" min="2027-01-01" max="2027-12-31">
+  <label for="pax">Passengers</label><select id="pax"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+  <p id="err" class="error"></p>
+  <button type="submit">Search flights</button>
+</form>
+</main>
+<script src="/combobox/combobox.js"></script>
+<script>
+var CITIES = [["Amsterdam","AMS"],["Athens","ATH"],["Barcelona","BCN"],["Berlin","BER"],["Brussels","BRU"],["Budapest","BUD"],["Copenhagen","CPH"],["Dublin","DUB"],["Edinburgh","EDI"],["Florence","FLR"],["Frankfurt","FRA"],["Geneva","GVA"],["Hamburg","HAM"],["Helsinki","HEL"],["Istanbul","IST"],["Krakow","KRK"],["Linz","LNZ"],["Lisbon","LIS"],["Ljubljana","LJU"],["London","LHR"],["Lyon","LYS"],["Madrid","MAD"],["Malaga","AGP"],["Milan","MXP"],["Munich","MUC"],["Naples","NAP"],["Nice","NCE"],["Osaka","KIX"],["Oslo","OSL"],["Ostrava","OSR"],["Paris","CDG"],["Porto","OPO"],["Prague","PRG"],["Reykjavik","KEF"],["Riga","RIX"],["Rome","FCO"],["Seville","SVQ"],["Stockholm","ARN"],["Tallinn","TLL"],["Vienna","VIE"],["Warsaw","WAW"],["Zurich","ZRH"]]
+  .map(function (c) { return { id: c[1], name: c[0] }; });
+var label = function (c) { return c.name + " (" + c.id + ")"; };
+makePicker({ input: "from", hidden: "fromCode", items: CITIES, label: label, filterOn: "input" });
+makePicker({ input: "to", hidden: "toCode", items: CITIES, label: label, filterOn: "input" });
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var from = document.getElementById("fromCode").value, to = document.getElementById("toCode").value, date = document.getElementById("date").value;
+  var problems = [];
+  if (!from) problems.push("choose a departure city from the suggestions");
+  if (!to) problems.push("choose a destination city from the suggestions");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) problems.push("pick a departure date");
+  if (from && from === to) problems.push("departure and destination must differ");
+  if (problems.length) { document.getElementById("err").textContent = "Please " + problems.join("; ") + "."; return; }
+  var body = { from: from, to: to, date: date, passengers: Number(document.getElementById("pax").value) };
+  fetch("/api/record/trips", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { document.getElementById("main").innerHTML = '<h1>Flights found</h1><p class="ok">Showing flights ' + from + ' &rarr; ' + to + ' on ' + date + ' (search ' + res.ref + ').</p><p>Prices are illustrative; this is a test site.</p>'; });
+});
+</script></body></html>

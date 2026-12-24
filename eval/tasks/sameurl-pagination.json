@@ -1,0 +1,20 @@
+{
+  "id": "sameurl-pagination",
+  "title": "Page through an order table whose Next button changes content but not the URL, to find who placed order A-7731.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "pagination",
+    "same-url",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/sameurl/orders.html",
+  "task": "Which customer placed order A-7731?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "contains": "Beatriz Okafor"
+    }
+  ]
+}

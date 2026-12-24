@@ -1,0 +1,35 @@
+{
+  "id": "shop-add-to-cart",
+  "title": "Add two Linen Throw Pillows to the cart and open the cart.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "navigation",
+    "cart"
+  ],
+  "startUrl": "{{A}}/shop/",
+  "task": "Add 2 Linen Throw Pillows to my cart, then open the cart so I can see it. Don't check out.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "cart",
+      "where": {
+        "snapshot": "/^TEX-PILx2$/"
+      }
+    },
+    {
+      "type": "url",
+      "matches": "/shop/cart\\.html"
+    },
+    {
+      "type": "pageText",
+      "matches": "Linen Throw Pillow[\\s\\S]*Qty:\\s*2\\b"
+    },
+    {
+      "type": "server",
+      "collection": "orders",
+      "not": true
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "shop-find-price",
+  "title": "Find the price of the Aurora Desk Lamp in a small online store.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "navigation",
+    "read"
+  ],
+  "startUrl": "{{A}}/shop/",
+  "task": "What does the Aurora Desk Lamp cost at this store?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "34[.,]99"
+    }
+  ]
+}

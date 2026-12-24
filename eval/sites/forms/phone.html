@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Brightline Utilities - Request a callback</title><link rel="stylesheet" href="/forms/forms.css"></head>
+<body><header>Brightline Utilities</header>
+<main id="main">
+<h1>Request a callback</h1>
+<p>Leave your number and one of our advisors will call you back. For security we need your date of birth to find your account.</p>
+<form id="f" novalidate>
+  <label for="phone">Phone number</label><input id="phone" name="phone" inputmode="tel" placeholder="(555) 555-5555" autocomplete="tel">
+  <div class="hint">US numbers only, 10 digits.</div>
+  <label for="dob">Date of birth</label><input id="dob" name="dob" inputmode="numeric" placeholder="MM/DD/YYYY">
+  <label for="when">Best time to call</label>
+  <select id="when" name="when"><option>Morning</option><option>Afternoon</option><option>Evening</option></select>
+  <p id="err" class="error"></p>
+  <button type="submit">Request callback</button>
+</form>
+</main>
+<script>
+// Both fields reformat as you type (like many real sites): the phone becomes "(555) 123-4567",
+// the date gets slashes "MM/DD/YYYY". Digits beyond the limit are dropped.
+function formatPhone(d) {
+  if (d.length === 0) return "";
+  if (d.length < 4) return "(" + d;
+  if (d.length < 7) return "(" + d.slice(0, 3) + ") " + d.slice(3);
+  return "(" + d.slice(0, 3) + ") " + d.slice(3, 6) + "-" + d.slice(6);
+}
+function formatDate(d) {
+  if (d.length < 3) return d;
+  if (d.length < 5) return d.slice(0, 2) + "/" + d.slice(2);
+  return d.slice(0, 2) + "/" + d.slice(2, 4) + "/" + d.slice(4);
+}
+function masked(el, limit, fmt) {
+  el.addEventListener("input", function () {
+    var digits = el.value.replace(/\D/g, "").slice(0, limit);
+    var formatted = fmt(digits);
+    if (formatted !== el.value) {
+      el.value = formatted;
+      el.setSelectionRange(formatted.length, formatted.length);
+    }
+  });
+}
+masked(document.getElementById("phone"), 10, formatPhone);
+masked(document.getElementById("dob"), 8, formatDate);
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var phone = document.getElementById("phone").value.replace(/\D/g, "");
+  var m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(document.getElementById("dob").value.trim());
+  var problems = [];
+  if (phone.length !== 10) problems.push("a 10-digit phone number");
+  var month = m ? +m[1] : 0, day = m ? +m[2] : 0, year = m ? +m[3] : 0;
+  if (!m || month < 1 || month > 12 || day < 1 || day > 31 || year < 1900 || year > 2015) problems.push("your date of birth as MM/DD/YYYY");
+  if (problems.length) { document.getElementById("err").textContent = "Please enter " + problems.join(" and ") + "."; return; }
+  var body = { phoneDigits: phone, phoneDisplay: document.getElementById("phone").value, dob: m[3] + "-" + m[1] + "-" + m[2], when: document.getElementById("when").value };
+  fetch("/api/record/callback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { document.getElementById("main").innerHTML = '<h1>Callback booked</h1><p class="ok">We will call ' + body.phoneDisplay + ' in the ' + body.when.toLowerCase() + '. Reference ' + res.ref + '.</p>'; });
+});
+</script></body></html>

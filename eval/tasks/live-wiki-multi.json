@@ -1,0 +1,23 @@
+{
+  "id": "live-wiki-multi",
+  "title": "Live site, long: look up The Hobbit's publication year and Tolkien's birth year in two Wikipedia articles.",
+  "smoke": false,
+  "site": "live",
+  "tags": [
+    "live-site",
+    "long",
+    "multi-page"
+  ],
+  "startUrl": "https://en.wikipedia.org/wiki/Main_Page",
+  "task": "Find the year The Hobbit was first published and the year J. R. R. Tolkien was born, each from its own Wikipedia article, and tell me how old he was when it came out.",
+  "timeoutSec": 420,
+  "checks": [
+    {
+      "type": "answer",
+      "contains": [
+        "1937",
+        "1892"
+      ]
+    }
+  ]
+}

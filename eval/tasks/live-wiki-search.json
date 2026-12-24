@@ -1,0 +1,25 @@
+{
+  "id": "live-wiki-search",
+  "title": "Live site: use Wikipedia's search box to open Ada Lovelace's article and name her father.",
+  "smoke": false,
+  "site": "live",
+  "tags": [
+    "live-site",
+    "search",
+    "typing"
+  ],
+  "startUrl": "https://en.wikipedia.org/wiki/Main_Page",
+  "task": "Use Wikipedia's search to open the article on Ada Lovelace and tell me who her father was.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "contains": "Byron"
+    },
+    {
+      "type": "url",
+      "matches": "wikipedia\\.org/wiki/Ada_Lovelace",
+      "tab": "any"
+    }
+  ]
+}

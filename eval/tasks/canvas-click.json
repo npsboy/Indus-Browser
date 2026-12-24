@@ -1,0 +1,23 @@
+{
+  "id": "canvas-click",
+  "title": "Click the red circle drawn on a canvas (no text describes the shapes).",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "visual",
+    "canvas",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/visual/canvas.html",
+  "task": "Click the red circle in the picture.",
+  "timeoutSec": 150,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "canvas",
+      "where": {
+        "hit": "red-circle"
+      }
+    }
+  ]
+}

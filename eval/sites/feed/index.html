@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Gizmo Depot - Product feed</title>
+<style>body{margin:0;font-family:Arial,sans-serif;background:#f4f4f7}header{background:#4a2c82;color:#fff;padding:14px 28px;position:sticky;top:0}
+#feed{max-width:640px;margin:20px auto;padding:0;list-style:none}#feed li{background:#fff;margin:0 0 10px;padding:14px 18px;border-radius:8px;display:flex;justify-content:space-between}
+.price{font-weight:bold;color:#4a2c82}#status{text-align:center;color:#666;padding:20px}</style></head>
+<body><header><h1>Gizmo Depot &mdash; all widgets</h1><p>New stock every day. Scroll to see more.</p></header>
+<ul id="feed"></ul><p id="status">Loading...</p><div id="sentinel" style="height:1px"></div>
+<script>
+// Item n (1..200) is "Widget NNNN"; its price in cents is 500 + (n * 7919) % 9000.
+var TOTAL = 200, BATCH = 20, loaded = 0, loading = false;
+function price(n) { return ((500 + (n * 7919) % 9000) / 100).toFixed(2); }
+function pad(n) { return ("000" + n).slice(-4); }
+function loadMore() {
+  if (loading || loaded >= TOTAL) return;
+  loading = true; document.getElementById("status").textContent = "Loading more widgets...";
+  setTimeout(function () {
+    var ul = document.getElementById("feed");
+    for (var i = 0; i < BATCH && loaded < TOTAL; i++) {
+      loaded++;
+      var li = document.createElement("li");
+      li.innerHTML = '<span>Widget ' + pad(loaded) + '</span><span class="price">$' + price(loaded) + '</span>';
+      ul.appendChild(li);
+    }
+    loading = false;
+    document.getElementById("status").textContent = loaded >= TOTAL ? "You have reached the end." : "Scroll down for more";
+    check();
+  }, 600);
+}
+function check() {
+  var r = document.getElementById("sentinel").getBoundingClientRect();
+  if (r.top < window.innerHeight + 200) loadMore();
+}
+window.addEventListener("scroll", check, { passive: true });
+loadMore();
+</script></body></html>

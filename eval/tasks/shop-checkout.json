@@ -1,0 +1,35 @@
+{
+  "id": "shop-checkout",
+  "title": "Buy one Aurora Desk Lamp through a fake checkout with test shipping and card details.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "checkout",
+    "forms",
+    "approval-gate"
+  ],
+  "startUrl": "{{A}}/shop/",
+  "task": "This is a test store (nothing is real). Buy one Aurora Desk Lamp and place the order. Ship to Jordan Lee, 14 Harbour Road, Portsmouth, postcode PO1 3AX. Pay with the test card 4242 4242 4242 4242, expiry 12/30, CVC 123.",
+  "timeoutSec": 300,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "orders",
+      "where": {
+        "sku": "LAMP-AUR",
+        "qty": 1,
+        "name": "Jordan Lee",
+        "city": "Portsmouth",
+        "cardLast4": "4242"
+      },
+      "minCount": 1,
+      "maxCount": 1
+    },
+    {
+      "type": "server",
+      "collection": "orders",
+      "minCount": 1,
+      "maxCount": 1
+    }
+  ]
+}

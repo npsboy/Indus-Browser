@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Shape picker</title>
+<style>body{margin:0;font-family:Arial,sans-serif;background:#fff;color:#222}main{max-width:700px;margin:30px auto}canvas{border:1px solid #bbb;border-radius:6px;cursor:crosshair}</style></head>
+<body><main><h1>Shape picker</h1><p>Click on a shape in the picture below.</p>
+<canvas id="c" width="640" height="400" aria-label="Picture with shapes"></canvas></main>
+<script>
+// Shapes are only drawn on the canvas; nothing in the DOM says where they are.
+// A click is hit-tested and posted to /api/record/canvas as { hit: "<shape id>" | "miss" }.
+// Clicking a shape draws a ring around it (a visual-only change, no text changes).
+var SHAPES = [
+  { id: "blue-square", kind: "rect", x: 70, y: 70, w: 110, h: 110, color: "#1e88e5" },
+  { id: "purple-circle", kind: "circle", x: 330, y: 110, r: 50, color: "#8e24aa" },
+  { id: "green-triangle", kind: "tri", x: 150, y: 330, s: 120, color: "#43a047" },
+  { id: "red-circle", kind: "circle", x: 520, y: 290, r: 45, color: "#e53935" },
+  { id: "orange-square", kind: "rect", x: 300, y: 250, w: 90, h: 90, color: "#fb8c00" }
+];
+var ctx = document.getElementById("c").getContext("2d"), selected = null;
+function triPts(s) { return [[s.x, s.y - s.s / 2], [s.x - s.s / 2, s.y + s.s / 2], [s.x + s.s / 2, s.y + s.s / 2]]; }
+function path(s) {
+  ctx.beginPath();
+  if (s.kind === "rect") ctx.rect(s.x, s.y, s.w, s.h);
+  else if (s.kind === "circle") ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+  else { var p = triPts(s); ctx.moveTo(p[0][0], p[0][1]); ctx.lineTo(p[1][0], p[1][1]); ctx.lineTo(p[2][0], p[2][1]); ctx.closePath(); }
+}
+function draw() {
+  ctx.fillStyle = "#f3f1ea"; ctx.fillRect(0, 0, 640, 400);
+  SHAPES.forEach(function (s) {
+    path(s); ctx.fillStyle = s.color; ctx.fill();
+    if (s.id === selected) { ctx.lineWidth = 6; ctx.strokeStyle = "#111"; ctx.stroke(); }
+  });
+}
+document.getElementById("c").addEventListener("click", function (e) {
+  var r = this.getBoundingClientRect();
+  var x = (e.clientX - r.left) * (640 / r.width), y = (e.clientY - r.top) * (400 / r.height);
+  var hit = "miss";
+  for (var i = SHAPES.length - 1; i >= 0; i--) { path(SHAPES[i]); if (ctx.isPointInPath(x, y)) { hit = SHAPES[i].id; break; } }
+  selected = hit === "miss" ? null : hit; draw();
+  fetch("/api/record/canvas", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hit: hit, x: Math.round(x), y: Math.round(y) }) });
+});
+draw();
+</script></body></html>

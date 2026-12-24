@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tile board</title>
+<style>body{margin:0;font-family:Arial,sans-serif;background:#fafafa;color:#222}main{max-width:560px;margin:30px auto}
+#grid{display:grid;grid-template-columns:repeat(4,90px);gap:12px;margin-top:18px}
+#grid button{width:90px;height:90px;border:2px solid #333;border-radius:10px;cursor:pointer;padding:0}</style></head>
+<body><main><h1>Tile board</h1>
+<p>Click a tile to change its colour. Each click moves it to the next colour in the cycle: grey, red, green, blue, then back to grey.</p>
+<div id="grid" role="group" aria-label="Tiles"></div></main>
+<script>
+// No text ever changes on this page: only tile colours do.
+// State letters (posted to /api/record/tiles as `snapshot`, 12 characters, row by row):
+//   0 = grey, 1 = red, 2 = green, 3 = blue.  Starting board: row1 0130, row2 1023, row3 3010.
+var COLORS = ["#9e9e9e", "#e53935", "#43a047", "#1e88e5"];
+var state = "013010233010".split("").map(Number);
+var grid = document.getElementById("grid");
+state.forEach(function (v, i) {
+  var b = document.createElement("button");
+  b.setAttribute("aria-label", "Tile row " + (Math.floor(i / 4) + 1) + " column " + (i % 4 + 1));
+  b.style.background = COLORS[v];
+  b.addEventListener("click", function () {
+    state[i] = (state[i] + 1) % 4;
+    b.style.background = COLORS[state[i]];
+    fetch("/api/record/tiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ snapshot: state.join("") }) });
+  });
+  grid.appendChild(b);
+});
+</script></body></html>

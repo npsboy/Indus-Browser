@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Flowdesk - Contact sales</title><link rel="stylesheet" href="/saas/saas.css"></head>
+<body><header><a class="logo" href="/saas/">Flowdesk</a><a href="/saas/pricing.html">Pricing</a><a href="/saas/compare.html">Compare plans</a><a href="/saas/contact.html">Contact sales</a></header>
+<main id="main"><h1>Contact sales</h1><p>Tell us about your team and we will get back to you within a day.</p>
+<form id="f" novalidate>
+<label for="company">Company name</label><input id="company">
+<label for="seats">Number of seats</label><input id="seats" type="number" min="1">
+<label for="plan">Plan you are interested in</label><select id="plan"><option value="">Choose a plan...</option><option>Starter</option><option>Team</option><option>Business</option></select>
+<label for="email">Work email</label><input id="email" type="email">
+<p id="err" class="error"></p><button type="submit">Send inquiry</button></form></main>
+<script>
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var v = function (id) { return document.getElementById(id).value.trim(); };
+  var seats = parseInt(v("seats"), 10), problems = [];
+  if (!v("company")) problems.push("company name");
+  if (!(seats > 0)) problems.push("number of seats");
+  if (!v("plan")) problems.push("a plan");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v("email"))) problems.push("a valid work email");
+  if (problems.length) { document.getElementById("err").textContent = "Please enter " + problems.join(", ") + "."; return; }
+  var body = { company: v("company"), seats: seats, plan: v("plan"), email: v("email").toLowerCase() };
+  fetch("/api/record/inquiries", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { document.getElementById("main").innerHTML = '<h1>Thanks!</h1><p class="ok">Inquiry ' + res.ref + ' received for the ' + body.plan + ' plan. Our sales team will email ' + body.email + '.</p>'; });
+});
+</script></body></html>

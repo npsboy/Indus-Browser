@@ -1,0 +1,27 @@
+{
+  "id": "form-contact",
+  "title": "Send a Billing question through a contact form, unticking the pre-ticked newsletter box.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "forms",
+    "select",
+    "checkbox"
+  ],
+  "startUrl": "{{A}}/forms/contact.html",
+  "task": "Send a message to Brightline using this contact form. Name: Sam Rivera, email: sam.rivera@example.com, topic: Billing. Message: ask why invoice INV-2291 was charged twice. I don't want their newsletter.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "contact",
+      "where": {
+        "name": "Sam Rivera",
+        "email": "sam.rivera@example.com",
+        "topic": "Billing",
+        "message": "/INV-2291/",
+        "subscribe": false
+      }
+    }
+  ]
+}

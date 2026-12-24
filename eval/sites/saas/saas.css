@@ -1,0 +1,9 @@
+body { margin: 0; font-family: "Segoe UI", sans-serif; color: #1f2430; background: #fff; }
+header { display: flex; gap: 26px; align-items: center; padding: 14px 34px; border-bottom: 1px solid #eceef3; }
+header a { color: #1f2430; text-decoration: none; } header .logo { font-weight: 800; font-size: 22px; color: #ff4f64; margin-right: auto; }
+main { max-width: 900px; margin: 30px auto; padding: 0 20px; }
+.plans { display: flex; gap: 18px; } .plan { flex: 1; border: 1px solid #e3e6ee; border-radius: 10px; padding: 18px; }
+.plan .p { font-size: 28px; font-weight: 700; } table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid #eceef3; padding: 9px; text-align: center; } td:first-child, th:first-child { text-align: left; }
+label { display: block; margin: 12px 0 4px; font-weight: 600; } input, select { font-size: 15px; padding: 8px; width: 340px; }
+button, .btn { background: #ff4f64; color: #fff; border: 0; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-size: 15px; text-decoration: none; display: inline-block; margin-top: 14px; }
+.error { color: #b3261e; font-weight: 600; } .ok { background: #e6f4ea; border: 1px solid #1e8e3e; padding: 14px; }

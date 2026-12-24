@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ledgerly - Sales report</title>
+<style>body{margin:0;font-family:"Segoe UI",sans-serif;background:#f5f7fa}header{background:#0f766e;color:#fff;padding:14px 28px}main{max-width:640px;margin:26px auto;background:#fff;padding:24px;border-radius:8px}
+button{background:#0f766e;color:#fff;border:0;padding:10px 18px;border-radius:6px;font-size:15px;cursor:pointer}button:disabled{background:#9ca3af}
+.spin{display:inline-block;width:22px;height:22px;border:3px solid #ccc;border-top-color:#0f766e;border-radius:50%;animation:s 0.8s linear infinite;vertical-align:middle;margin-right:8px}@keyframes s{to{transform:rotate(360deg)}}
+.kpi{font-size:22px;margin:8px 0}</style></head>
+<body><header><h1>Ledgerly</h1></header>
+<main><h2>Q3 sales report</h2><p>Reports are generated on demand and can take a few seconds.</p>
+<button id="go">Generate report</button>
+<div id="out"><p>No report generated yet.</p></div></main>
+<script>
+document.getElementById("go").addEventListener("click", function () {
+  var btn = this; btn.disabled = true;
+  document.getElementById("out").innerHTML = '<p><span class="spin" aria-hidden="true"></span>Loading...</p>';
+  fetch("/api/slow?ms=4000").then(function () {
+    document.getElementById("out").innerHTML = '<h3>Q3 summary</h3><p class="kpi">Total revenue: $48,213</p><p class="kpi">Orders: 1,184</p><p class="kpi">Average order: $40.72</p><p>Generated for July to September.</p>';
+    btn.disabled = false;
+  });
+});
+</script></body></html>

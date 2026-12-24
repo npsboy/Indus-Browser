@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Your cart</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+function render() {
+  var cart = getCart(), skus = Object.keys(cart), total = 0;
+  if (!skus.length) { mount('<h1>Your cart</h1><p>Your cart is empty.</p><p><a href="/shop/">Continue shopping</a></p>'); return; }
+  var rows = skus.map(function (s) {
+    var p = bySku(s); var line = p.price * cart[s]; total += line;
+    return '<tr><td>' + esc(p.name) + '</td><td>Qty: ' + cart[s] + '</td><td>' +
+      '<button data-sku="' + s + '" data-d="-1" aria-label="Decrease quantity of ' + esc(p.name) + '">&minus;</button> ' +
+      '<button data-sku="' + s + '" data-d="1" aria-label="Increase quantity of ' + esc(p.name) + '">+</button> ' +
+      '<button data-sku="' + s + '" data-d="remove">Remove</button></td><td>' + money(line) + '</td></tr>';
+  }).join("");
+  mount('<h1>Your cart</h1><table><tr><th>Product</th><th>Quantity</th><th></th><th>Line total</th></tr>' + rows +
+    '</table><p class="price">Total: ' + money(total) + '</p><a class="btn" href="/shop/checkout.html">Proceed to checkout</a>');
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-sku]"), function (b) {
+    b.addEventListener("click", function () {
+      var c = getCart(), s = b.getAttribute("data-sku"), d = b.getAttribute("data-d");
+      c[s] = d === "remove" ? 0 : (c[s] || 0) + Number(d);
+      setCart(c); render();
+    });
+  });
+}
+render();
+</script></body></html>

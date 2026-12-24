@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rival Outlet - Product</title><link rel="stylesheet" href="/rival/rival.css"></head>
+<body><div id="app"></div><script src="/rival/rival.js"></script>
+<script>
+var id = new URLSearchParams(location.search).get("id");
+var p = RIVAL.find(function (x) { return x.id === id; });
+if (!p) rivalPage("<h1>Not found</h1>");
+else {
+  document.title = "Rival Outlet - " + p.name;
+  rivalPage('<p><a href="/rival/category.html?cat=' + p.cat + '">&larr; ' + RIVAL_CATS[p.cat] + '</a></p><h1>' + p.name + '</h1><p class="big">$' + p.price.toFixed(2) + '</p><p>' + p.note + '</p><p>Free returns within 30 days.</p>');
+}
+</script></body></html>

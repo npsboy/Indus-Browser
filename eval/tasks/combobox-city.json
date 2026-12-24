@@ -1,0 +1,25 @@
+{
+  "id": "combobox-city",
+  "title": "Pick Lisbon and Oslo in autocomplete city pickers and search for a flight on 2 May 2027.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "forms",
+    "typing",
+    "autocomplete"
+  ],
+  "startUrl": "{{A}}/combobox/trip.html",
+  "task": "Search for a flight from Lisbon to Oslo on 2 May 2027 for one passenger.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "trips",
+      "where": {
+        "from": "LIS",
+        "to": "OSL",
+        "date": "2027-05-02"
+      }
+    }
+  ]
+}

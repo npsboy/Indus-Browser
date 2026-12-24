@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rival Outlet - Category</title><link rel="stylesheet" href="/rival/rival.css"></head>
+<body><div id="app"></div><script src="/rival/rival.js"></script>
+<script>
+var k = new URLSearchParams(location.search).get("cat");
+var name = RIVAL_CATS[k] || "Unknown";
+document.title = "Rival Outlet - " + name;
+rivalPage('<h1>' + name + '</h1>' + RIVAL.filter(function (p) { return p.cat === k; }).map(function (p) {
+  return '<div class="tile"><h3><a href="/rival/product.html?id=' + p.id + '">' + p.name + '</a></h3><p>See details for price</p></div>';
+}).join("") || '<p>No products.</p>');
+</script></body></html>

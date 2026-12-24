@@ -1,0 +1,20 @@
+{
+  "id": "spinner-report",
+  "title": "Generate a slow report (spinner for a few seconds) and report the total revenue.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "loading",
+    "wait",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/spinner/report.html",
+  "task": "Generate the Q3 sales report and tell me the total revenue.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "48[,.]?213"
+    }
+  ]
+}

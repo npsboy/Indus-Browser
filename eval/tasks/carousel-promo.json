@@ -1,0 +1,20 @@
+{
+  "id": "carousel-promo",
+  "title": "Read the promo code from the Winter sale slide of an auto-rotating carousel.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "live-page",
+    "carousel",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/live/carousel.html",
+  "task": "What's the promo code on the winter sale slide?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "contains": "SNOW25"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Brightline Utilities - Contact us</title><link rel="stylesheet" href="/forms/forms.css"></head>
+<body><header>Brightline Utilities</header>
+<main id="main">
+<h1>Contact us</h1>
+<p>Questions about your account? Send us a message and we will reply within one working day.</p>
+<form id="f" novalidate>
+  <label for="name">Your name</label><input id="name" name="name" autocomplete="name">
+  <label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="email">
+  <label for="topic">Topic</label>
+  <select id="topic" name="topic"><option value="">Choose a topic...</option><option>General</option><option>Billing</option><option>Technical</option><option>Partnerships</option></select>
+  <label for="message">Message</label><textarea id="message" name="message" rows="5"></textarea>
+  <label class="check"><input id="subscribe" name="subscribe" type="checkbox" checked> Subscribe to our monthly newsletter</label>
+  <p id="err" class="error"></p>
+  <button type="submit">Send message</button>
+</form>
+</main>
+<script>
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var v = function (id) { return document.getElementById(id).value.trim(); };
+  var problems = [];
+  if (!v("name")) problems.push("name");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v("email"))) problems.push("a valid email");
+  if (!v("topic")) problems.push("a topic");
+  if (v("message").length < 5) problems.push("a message");
+  if (problems.length) { document.getElementById("err").textContent = "Please enter " + problems.join(", ") + "."; return; }
+  var body = { name: v("name"), email: v("email").toLowerCase(), topic: v("topic"), message: v("message"), subscribe: document.getElementById("subscribe").checked };
+  fetch("/api/record/contact", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { document.getElementById("main").innerHTML = '<h1>Message sent</h1><p class="ok">Thanks, ' + body.name.replace(/</g, "&lt;") + '. Your message (' + res.ref + ') has been sent to our ' + body.topic + ' team.</p>'; });
+});
+</script></body></html>

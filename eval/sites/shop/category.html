@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Products</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+var params = new URLSearchParams(location.search);
+var c = params.get("c"), q = (params.get("q") || "").trim();
+var list, title;
+if (q) {
+  var words = q.toLowerCase().split(/\s+/);
+  list = PRODUCTS.filter(function (p) { var t = (p.name + " " + p.category + " " + p.blurb).toLowerCase(); return words.every(function (w) { return t.indexOf(w) !== -1; }); });
+  title = 'Search results for "' + esc(q) + '"';
+} else {
+  list = PRODUCTS.filter(function (p) { return p.category === c; });
+  title = c ? esc(c) : "All products";
+  if (!c) list = PRODUCTS;
+}
+document.title = "Northwind Store - " + (q ? "Search" : (c || "All products"));
+mount('<h1>' + title + '</h1>' + (list.length ? '<ul class="grid">' + list.map(card).join("") + '</ul>' : '<p>No products found.</p>'));
+</script></body></html>

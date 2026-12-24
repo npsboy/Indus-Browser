@@ -1,0 +1,26 @@
+{
+  "id": "combobox-keyup",
+  "title": "Assign a helpdesk ticket to Priya Raman with High priority using a picker that only reacts to real key presses.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "forms",
+    "typing",
+    "autocomplete",
+    "keyup"
+  ],
+  "startUrl": "{{A}}/combobox/assign.html",
+  "task": "Assign this ticket to Priya Raman and set its priority to High, then save it.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "tickets",
+      "where": {
+        "assigneeName": "Priya Raman",
+        "assignee": "u-116",
+        "priority": "High"
+      }
+    }
+  ]
+}

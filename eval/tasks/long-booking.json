@@ -1,0 +1,37 @@
+{
+  "id": "long-booking",
+  "title": "Long, two sites: read the offsite plan on a wiki, book a fitting room on a venue site, then post the booking reference back on the wiki.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "long",
+    "multi-site",
+    "forms"
+  ],
+  "startUrl": "{{A}}/wiki/",
+  "task": "Our team wiki has a page about the 2027 offsite. Book a suitable room for it at Harbourview Rooms (their booking site is {{B}}/venue/), matching what the wiki page says we need, with the organiser named on the wiki page. Then post the booking reference as a comment on the wiki's offsite page.",
+  "timeoutSec": 420,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "bookings",
+      "where": {
+        "room": "room-lighthouse",
+        "date": "2027-03-18",
+        "attendees": 14
+      }
+    },
+    {
+      "type": "server",
+      "collection": "bookings",
+      "maxCount": 1
+    },
+    {
+      "type": "server",
+      "collection": "comments",
+      "where": {
+        "text": "/BK-4101/"
+      }
+    }
+  ]
+}

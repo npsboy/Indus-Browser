@@ -1,0 +1,24 @@
+{
+  "id": "form-phone-format",
+  "title": "Fill a callback form whose phone and date fields reformat themselves as you type.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "forms",
+    "typing",
+    "input-mask"
+  ],
+  "startUrl": "{{A}}/forms/phone.html",
+  "task": "Request a callback for the phone number 555 867 5309. My date of birth is 14 March 1990.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "callback",
+      "where": {
+        "phoneDigits": "5558675309",
+        "dob": "1990-03-14"
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "shop-cheapest-kitchen",
+  "title": "Find the cheapest Kitchen item that is actually in stock (the cheapest overall is sold out).",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "navigation",
+    "compare"
+  ],
+  "startUrl": "{{A}}/shop/",
+  "task": "Which is the cheapest item in the Kitchen category that I can actually buy right now (in stock)? Tell me its name and price.",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "contains": "Olive Oil Cruet"
+    },
+    {
+      "type": "answer",
+      "matches": "9[.,]49"
+    }
+  ]
+}

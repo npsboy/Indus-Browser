@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rival Outlet - Shoes for less</title><link rel="stylesheet" href="/rival/rival.css"></head>
+<body><div id="app"></div><script src="/rival/rival.js"></script>
+<script>
+rivalPage('<h1>Shoes for less. Every day.</h1><p>Shop by category:</p>' + Object.keys(RIVAL_CATS).map(function (k) {
+  return '<div class="tile"><h2><a href="/rival/category.html?cat=' + k + '">' + RIVAL_CATS[k] + '</a></h2><p>' + RIVAL.filter(function (p) { return p.cat === k; }).length + ' styles</p></div>';
+}).join(""));
+</script></body></html>

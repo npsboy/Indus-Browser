@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>DeskFlow - Ticket #3318</title><link rel="stylesheet" href="/combobox/combobox.css"></head>
+<body><header>DeskFlow Helpdesk</header>
+<main id="main">
+<h1>Ticket #3318: Printer on floor 3 jams on every job</h1>
+<div class="meta"><p>Opened by: Gareth Holm &middot; Status: Unassigned &middot; Priority: Normal</p>
+<p>"The big printer next to the kitchen jams on every job since Monday. We have a board pack to print on Friday."</p></div>
+<form id="f" novalidate>
+  <label for="assignee">Assign to</label><div class="field"><input id="assignee" placeholder="Type a name..."></div><input type="hidden" id="assigneeId">
+  <label for="priority">Priority</label>
+  <select id="priority"><option>Low</option><option selected>Normal</option><option>High</option><option>Urgent</option></select>
+  <p id="err" class="error"></p>
+  <button type="submit">Save ticket</button>
+</form>
+</main>
+<script src="/combobox/combobox.js"></script>
+<script>
+var USERS = ["Aaron Pike","Bea Lindqvist","Carlos Mendes","Dana Whitfield","Elif Kaya","Femi Adeyemi","Grace O'Neill","Hiro Sato","Ivana Petrov","Jonas Berg","Kavya Iyer","Liam Doyle","Maya Chen","Nikhil Rao","Olivia Brandt","Priya Raman","Priyanka Rao","Quentin Moreau","Rosa Delgado","Sven Ahl"]
+  .map(function (n, i) { return { id: "u-" + (101 + i), name: n }; });
+// Filters on keyup only, like an old jQuery autocomplete.
+makePicker({ input: "assignee", hidden: "assigneeId", items: USERS, label: function (u) { return u.name; }, filterOn: "keyup" });
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var id = document.getElementById("assigneeId").value;
+  var user = USERS.find(function (u) { return u.id === id; });
+  if (!user) { document.getElementById("err").textContent = "Please choose a person from the list of suggestions."; return; }
+  var body = { ticket: "3318", assignee: user.id, assigneeName: user.name, priority: document.getElementById("priority").value };
+  fetch("/api/record/tickets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function () { document.getElementById("main").innerHTML = '<h1>Ticket #3318 saved</h1><p class="ok">Assigned to ' + user.name.replace(/</g, "&lt;") + ' with ' + body.priority + ' priority.</p>'; });
+});
+</script></body></html>

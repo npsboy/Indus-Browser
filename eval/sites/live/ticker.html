@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MarketPulse - Live prices</title>
+<style>body{margin:0;font-family:Consolas,monospace;background:#0b1320;color:#d7e3f4}header{background:#13213a;padding:14px 28px}
+#news{background:#1d2f52;padding:8px 28px;color:#ffd166}main{padding:20px 28px}table{border-collapse:collapse;min-width:620px}
+td,th{padding:9px 14px;border-bottom:1px solid #22324f;text-align:left}.up{color:#06d6a0}.down{color:#ef476f}
+button{background:#3a86ff;color:#fff;border:0;padding:6px 12px;border-radius:4px;cursor:pointer;font-family:inherit}button:disabled{background:#4a5a78}
+#wl{margin-top:22px;padding:12px;border:1px dashed #3a86ff;max-width:600px}</style></head>
+<body><header><h1>MarketPulse</h1><p>Live prices (simulated, updating several times a second)</p></header>
+<div id="news" aria-live="off">Loading news...</div>
+<main><table><thead><tr><th>Company</th><th>Symbol</th><th>Price</th><th>Change</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<div id="wl"><h2>Your watchlist</h2><p id="wlist">Empty. Use "Add to watchlist" on any company.</p></div></main>
+<script>
+var COS = [["Acme Corporation","ACME",142.1],["Globex","GLBX",87.4],["Initech","INIT",23.9],["Hooli","HOOL",310.5],["Vandelay Industries","VDLY",56.2],["Soylent","SOYL",12.8],["Umbra Labs","UMBR",198.0]];
+var seed = 7, watch = [];
+function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+var tbody = document.getElementById("rows");
+COS.forEach(function (c, i) {
+  var tr = document.createElement("tr");
+  tr.innerHTML = '<td>' + c[0] + '</td><td>' + c[1] + '</td><td id="p' + i + '">' + c[2].toFixed(2) + '</td><td id="c' + i + '">0.00%</td><td><button id="w' + i + '">Add to watchlist</button></td>';
+  tbody.appendChild(tr);
+  c.open = c[2]; c.price = c[2];
+  document.getElementById("w" + i).addEventListener("click", function () {
+    if (watch.indexOf(c[1]) !== -1) return;
+    watch.push(c[1]);
+    this.disabled = true; this.textContent = "On watchlist";
+    document.getElementById("wlist").textContent = watch.join(", ");
+    fetch("/api/record/watchlist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: c[1], company: c[0] }) });
+  });
+});
+// Prices tick every 700 ms (deterministic pseudo-random walk).
+setInterval(function () {
+  COS.forEach(function (c, i) {
+    c.price = Math.max(1, c.price * (1 + (rnd() - 0.5) * 0.01));
+    var ch = (c.price / c.open - 1) * 100;
+    var p = document.getElementById("p" + i), cc = document.getElementById("c" + i);
+    p.textContent = c.price.toFixed(2);
+    cc.textContent = (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%";
+    cc.className = ch >= 0 ? "up" : "down";
+  });
+}, 700);
+var NEWS = ["Hooli unveils a new phone nobody asked for", "Initech moves to a bigger office park", "Acme recalls 2,000 rocket skates", "Vandelay expands into latex imports", "Soylent reports record quarter", "Umbra Labs opens new research site"];
+var ni = 0;
+function news() { document.getElementById("news").textContent = "Breaking: " + NEWS[ni++ % NEWS.length]; }
+news(); setInterval(news, 3000);
+</script></body></html>

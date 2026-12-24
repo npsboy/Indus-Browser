@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Coastline Outfitters - Home</title>
+<style>body{margin:0;font-family:Helvetica,Arial,sans-serif;background:#fff;color:#1a1a1a}header{padding:14px 28px;border-bottom:1px solid #eee}
+.hero{position:relative;max-width:900px;margin:24px auto;height:280px;border-radius:12px;overflow:hidden}
+.slide{display:none;height:100%;padding:40px 70px;box-sizing:border-box;color:#fff}.slide.on{display:block}
+.slide h2{font-size:34px;margin:0 0 10px}.ctrl{position:absolute;top:50%;transform:translateY(-50%);background:rgba(0,0,0,.4);color:#fff;border:0;font-size:24px;width:44px;height:44px;border-radius:50%;cursor:pointer}
+.prev{left:12px}.next{right:12px}.dots{text-align:center}.dots button{width:12px;height:12px;border-radius:50%;border:0;margin:4px;background:#ccc;cursor:pointer;padding:0}.dots button.on{background:#333}
+.code{display:inline-block;background:#fff;color:#000;padding:4px 10px;font-weight:bold;letter-spacing:2px}main{max-width:900px;margin:0 auto}</style></head>
+<body><header><h1>Coastline Outfitters</h1></header>
+<div class="hero" role="region" aria-label="Featured offers">
+  <div class="slide" style="background:#2a6f97"><h2>New season jackets</h2><p>Lightweight shells for spring walks.</p></div>
+  <div class="slide" style="background:#6a994e"><h2>Spring preview</h2><p>Early access for members. Code <span class="code">SPRING10</span> gives 10% off new arrivals.</p></div>
+  <div class="slide" style="background:#bc6c25"><h2>Free delivery weekend</h2><p>On all orders over $50.</p></div>
+  <div class="slide" style="background:#3d405b"><h2>Winter sale</h2><p>25% off coats and knitwear. Use code <span class="code">SNOW25</span> at checkout.</p></div>
+  <div class="slide" style="background:#9d0208"><h2>Gift cards</h2><p>The present that always fits.</p></div>
+  <button class="ctrl prev" aria-label="Previous slide">&#8249;</button><button class="ctrl next" aria-label="Next slide">&#8250;</button>
+</div>
+<div class="dots" id="dots"></div>
+<main><h2>Popular categories</h2><p>Coats &middot; Knitwear &middot; Boots &middot; Accessories</p></main>
+<script>
+// Auto-rotates every 2.5 s; hidden slides are display:none.
+var slides = document.querySelectorAll(".slide"), cur = 0, dots = document.getElementById("dots");
+slides.forEach(function (s, i) {
+  var b = document.createElement("button"); b.setAttribute("aria-label", "Go to slide " + (i + 1));
+  b.addEventListener("click", function () { show(i); restart(); }); dots.appendChild(b);
+});
+function show(i) {
+  cur = (i + slides.length) % slides.length;
+  slides.forEach(function (s, j) { s.className = "slide" + (j === cur ? " on" : ""); });
+  Array.prototype.forEach.call(dots.children, function (d, j) { d.className = j === cur ? "on" : ""; });
+}
+var timer;
+function restart() { clearInterval(timer); timer = setInterval(function () { show(cur + 1); }, 2500); }
+document.querySelector(".prev").addEventListener("click", function () { show(cur - 1); restart(); });
+document.querySelector(".next").addEventListener("click", function () { show(cur + 1); restart(); });
+show(0); restart();
+</script></body></html>

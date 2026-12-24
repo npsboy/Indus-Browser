@@ -1,0 +1,20 @@
+{
+  "id": "longpage-find",
+  "title": "Find the late-return fee for loaned equipment deep inside a long staff handbook.",
+  "smoke": true,
+  "site": "local",
+  "tags": [
+    "scroll",
+    "read",
+    "long-page"
+  ],
+  "startUrl": "{{A}}/longpage/handbook.html",
+  "task": "According to this staff handbook, what is the late-return fee for loaned equipment?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "17[.,]50"
+    }
+  ]
+}

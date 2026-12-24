@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Harbourview Rooms - Book a room</title><link rel="stylesheet" href="/venue/venue.css"></head>
+<body><header><h1><a href="/venue/">Harbourview Rooms</a></h1></header>
+<main id="main"><h2>Book a room</h2>
+<form id="f" novalidate>
+<label for="room">Room</label><select id="room"><option value="">Choose a room...</option></select>
+<label for="date">Date</label><input id="date" type="date" min="2027-01-01" max="2028-12-31">
+<label for="attendees">Number of attendees</label><input id="attendees" type="number" min="1" max="40">
+<label for="organiser">Organiser name</label><input id="organiser">
+<p id="err" class="error"></p><button type="submit">Confirm booking</button></form></main>
+<script src="/venue/rooms.js"></script>
+<script>
+var sel = document.getElementById("room");
+ROOMS.forEach(function (r) { var o = document.createElement("option"); o.value = r.id; o.textContent = r.name + " (up to " + r.capacity + (r.projector ? ", projector" : ", no projector") + ")"; sel.appendChild(o); });
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var room = ROOMS.find(function (r) { return r.id === sel.value; });
+  var date = document.getElementById("date").value, n = parseInt(document.getElementById("attendees").value, 10), org = document.getElementById("organiser").value.trim();
+  var problems = [];
+  if (!room) problems.push("choose a room");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) problems.push("pick a date");
+  if (!(n > 0)) problems.push("enter the number of attendees");
+  if (room && n > room.capacity) problems.push(room.name + " only seats " + room.capacity);
+  if (!org) problems.push("enter the organiser name");
+  if (problems.length) { document.getElementById("err").textContent = "Please " + problems.join("; ") + "."; return; }
+  var body = { room: room.id, roomName: room.name, date: date, attendees: n, organiser: org };
+  fetch("/api/record/bookings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { document.getElementById("main").innerHTML = '<h2>Booking confirmed</h2><p class="ok">Booking reference ' + res.ref + ': ' + room.name + ' on ' + date + ' for ' + n + ' people.</p><p>Please quote your booking reference in any correspondence.</p>'; });
+});
+</script></body></html>

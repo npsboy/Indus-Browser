@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Harbourview Rooms - Meeting rooms</title><link rel="stylesheet" href="/venue/venue.css"></head>
+<body><header><h1>Harbourview Rooms</h1><p>Meeting and event spaces by the water.</p></header>
+<main><h2>Our rooms</h2><div id="rooms"></div><a class="btn" href="/venue/book.html">Book a room</a></main>
+<script src="/venue/rooms.js"></script>
+<script>
+document.getElementById("rooms").innerHTML = ROOMS.map(function (r) {
+  return '<div class="room"><h3>' + r.name + '</h3><p>Seats up to ' + r.capacity + ' &middot; ' + (r.projector ? "Projector and screen included" : "No projector") + ' &middot; $' + r.rate + ' per day</p><p>' + r.note + '</p></div>';
+}).join("");
+</script></body></html>

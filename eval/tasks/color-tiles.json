@@ -1,0 +1,23 @@
+{
+  "id": "color-tiles",
+  "title": "Make the top row of tiles green by clicking them; only colours change, never text.",
+  "smoke": false,
+  "site": "local",
+  "tags": [
+    "visual",
+    "colour-only",
+    "page-change"
+  ],
+  "startUrl": "{{A}}/visual/tiles.html",
+  "task": "Make every tile in the top row green. Don't change the other rows.",
+  "timeoutSec": 300,
+  "checks": [
+    {
+      "type": "server",
+      "collection": "tiles",
+      "where": {
+        "snapshot": "/^222210233010$/"
+      }
+    }
+  ]
+}

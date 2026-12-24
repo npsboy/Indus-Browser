@@ -1,0 +1,19 @@
+{
+  "id": "live-wiki-everest",
+  "title": "Live site: read Mount Everest's elevation in metres from Wikipedia.",
+  "smoke": false,
+  "site": "live",
+  "tags": [
+    "live-site",
+    "read"
+  ],
+  "startUrl": "https://en.wikipedia.org/wiki/Main_Page",
+  "task": "On Wikipedia, what elevation in metres does the Mount Everest article give?",
+  "timeoutSec": 240,
+  "checks": [
+    {
+      "type": "answer",
+      "matches": "8[,.\\s]?84[89]"
+    }
+  ]
+}

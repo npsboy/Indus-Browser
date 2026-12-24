@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Home</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+var html = '<h1>Welcome to Northwind Store</h1><p>Homeware and footwear, made to last.</p>';
+CATEGORIES.forEach(function (c) {
+  html += '<h2><a href="/shop/category.html?c=' + c + '">' + c + '</a></h2><ul class="grid">' +
+    PRODUCTS.filter(function (p) { return p.category === c; }).slice(0, 2).map(card).join("") + '</ul>' +
+    '<p><a href="/shop/category.html?c=' + c + '">See all ' + c + ' &rarr;</a></p>';
+});
+mount(html);
+</script></body></html>

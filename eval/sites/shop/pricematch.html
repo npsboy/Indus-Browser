@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Price match</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+mount('<h1>Price match promise</h1><p>Found one of our products cheaper at another online store? Tell us and we will refund the difference.</p>' +
+  '<form id="pm" class="form" novalidate>' +
+  '<label for="product">Product name (as sold at Northwind)</label><input id="product">' +
+  '<label for="url">Competitor product page URL</label><input id="url" type="url" placeholder="https://...">' +
+  '<label for="price">Competitor price (USD)</label><input id="price" placeholder="0.00">' +
+  '<label for="email">Your email</label><input id="email" type="email">' +
+  '<p id="err" class="error"></p><button type="submit">Submit price match</button></form>');
+document.getElementById("pm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var v = function (id) { return document.getElementById(id).value.trim(); };
+  var price = Number(v("price").replace(/[$,\s]/g, ""));
+  var problems = [];
+  if (!v("product")) problems.push("product is required");
+  if (!/^https?:\/\//i.test(v("url"))) problems.push("enter the full competitor URL");
+  if (!(price > 0)) problems.push("enter the competitor price");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v("email"))) problems.push("enter a valid email");
+  if (problems.length) { document.getElementById("err").textContent = "Please fix: " + problems.join(", ") + "."; return; }
+  fetch("/api/record/pricematch", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ product: v("product"), competitorUrl: v("url"), price: price.toFixed(2), email: v("email").toLowerCase() }) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { mount('<h1>Price match received</h1><p class="ok">Request ' + res.ref + ' received. We will email you within 2 working days.</p>'); });
+});
+</script></body></html>

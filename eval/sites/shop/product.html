@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Northwind Store - Product</title><link rel="stylesheet" href="/shop/shop.css"></head>
+<body><div id="app"></div>
+<script src="/shop/shop.js"></script>
+<script>
+var p = bySku(new URLSearchParams(location.search).get("sku"));
+if (!p) { mount("<h1>Product not found</h1>"); }
+else {
+  document.title = "Northwind Store - " + p.name;
+  mount('<p><a href="/shop/category.html?c=' + p.category + '">&larr; ' + p.category + '</a></p>' +
+    '<h1>' + esc(p.name) + '</h1><div class="thumb" style="height:220px;max-width:420px"></div>' +
+    '<p class="price">' + money(p.price) + '</p><p class="' + (p.stock ? "in" : "out") + '">' + (p.stock ? "In stock" : "Out of stock") + '</p>' +
+    '<p>' + esc(p.blurb) + '</p><p>SKU: ' + p.sku + '</p>' +
+    '<label for="qty">Quantity</label><input id="qty" type="number" min="1" max="10" value="1" style="width:70px"> ' +
+    '<button id="add"' + (p.stock ? '' : ' disabled') + '>Add to cart</button> <span id="added"></span>' +
+    '<p><a href="/shop/cart.html">View cart</a></p>');
+  document.getElementById("add").addEventListener("click", function () {
+    var n = Math.max(1, Math.min(10, parseInt(document.getElementById("qty").value, 10) || 1));
+    var cart = getCart(); cart[p.sku] = (cart[p.sku] || 0) + n; setCart(cart);
+    document.getElementById("added").textContent = "Added " + n + " to your cart.";
+  });
+}
+</script></body></html>
