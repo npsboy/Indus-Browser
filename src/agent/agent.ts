@@ -21,7 +21,7 @@ import {
 import { focusedOnTextField, pressKeyInBackground, scrollInBackground, typeInBackground } from "./backgroundInput";
 import { GRID_MODE_TOOLS } from "./gridTools";
 import { LABEL_MODE_TOOLS } from "./labelTools";
-import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
+import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion, type ToolCall } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
 import { AGENT_HOOKS_ACCESSOR } from "./hooksKey";
@@ -1852,7 +1852,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 alt: 'alt',
                 meta: 'meta', cmd: 'meta', win: 'meta',
             };
-            const parts = cmd.key.toLowerCase().split('+');
+            const parts: string[] = String(cmd.key).toLowerCase().split('+');
             const modifiers: string[] = [];
             let keyCode = cmd.key; // fallback to raw value
             if (parts.length > 1) {
@@ -1901,7 +1901,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    function getCommand(tool, winW, winH, ssW, ssH): any {
+    function getCommand(tool: ToolCall | null, winW: number, winH: number, ssW: number, ssH: number): any {
     if (!tool) return;
 
         let tool_arguments: any = {};
@@ -1965,7 +1965,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     /** Label-mode counterpart of getCommand(): click/scroll target elements by their screenshot label.
      * Returns `agent:invalid` (with a reason the model will see) for a label that isn't on screen. */
-    function getLabelCommand(tool, elements: LabeledElement[], winW: number, winH: number): any {
+    function getLabelCommand(tool: ToolCall | null, elements: LabeledElement[], winW: number, winH: number): any {
         if (!tool) return;
 
         let tool_arguments: any = {};
@@ -2237,7 +2237,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         throwIfStopped();
         let finalAnswer = "";
         let currentTaskIndex = 0;
-        let plan: AgentTaskPlan;
+        let plan: AgentTaskPlan | undefined;
         let startTaskIndex = 0;
 
         setAgentNotes(resumeState.notes ?? "");
@@ -2402,7 +2402,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                                 }
                             }
                         }
-                        if (mistake) {
+                        if (mistake || !tool) {
+                            mistake ??= "failed: your reply had no tool call. Every step must be exactly one tool call.";
                             consecutiveMistakes++;
                             console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${mistake}`);
                             if (consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
