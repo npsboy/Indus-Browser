@@ -8,6 +8,7 @@ import type { ActionApprovalRequest, ApprovalDecision } from "./agent/approvalTy
 import { assessScannedPage, maskSensitiveText, pageShareApprovalNeeded, scanPageForSensitiveData, type ApprovalMode } from "./agent/safety";
 import { AGENT_HOOKS_ACCESSOR } from "./agent/hooksKey";
 import { untrusted } from "./agent/untrusted";
+import { isTabPage, shellOfView } from "./pageRegistry";
 
 /** The tab the user is looking at when the chat message was sent (sent by the renderer). */
 export type ChatActiveTab = { webContentsId?: number; url: string; title?: string };
@@ -75,7 +76,7 @@ export const readPageTool: ChatTool<ChatToolContext> = {
         }
         const wc = webContents.fromId(tab.webContentsId);
         // Only a page tab of the window that asked.
-        if (!wc || wc.isDestroyed() || wc.getType() !== "webview" || wc.hostWebContents?.id !== ctx.shell.id) {
+        if (!isTabPage(wc) || shellOfView(wc)?.id !== ctx.shell.id) {
             return "Could not read the page: the tab is no longer open.";
         }
         const url = wc.getURL() || tab.url;

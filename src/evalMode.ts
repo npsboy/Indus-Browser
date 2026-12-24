@@ -14,8 +14,8 @@
  *   Model turns = number of `agent` role calls.
  * - Agent events reach the main window as webContents.send(channel, sessionId, payload);
  *   `agent:done` carries the final answer and `agent:warn` warnings. Tapped below.
- * - The renderer's window.__agentTabs bridge (via deps.callAgentTabs) and the
- *   `agent:close-active-tab` IPC event.
+ * - The main window's TabManager (deps.tabs): its agent bridge (surface, listTabs, navigate),
+ *   close, pageContents and `ready` (the UI has loaded and the page views exist).
  */
 
 import { AGENT_HOOKS_EXPR } from "./agent/hooksKey";
@@ -26,7 +26,7 @@ import path from "path";
 import { monitorEventLoopDelay, type IntervalHistogram } from "perf_hooks";
 import { onLlmUsage, type LlmUsageEvent } from "./agent/llm";
 import type { AgentRunRequest } from "./agent/session";
-import type { AgentTabInfo, AgentTabSurface } from "./agent/agent";
+import type { TabManager } from "./tabManager";
 import { getMainWindow } from "./windows";
 
 type EvalCheck = {
@@ -69,7 +69,8 @@ type EvalConfig = {
 export type EvalDeps = {
     runAgent(request: AgentRunRequest): Promise<void>;
     stopAgent(sessionId: string): void;
-    callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T | null>;
+    /** The main window's tabs (PLAN.md 3.1). */
+    tabs(): TabManager | undefined;
     /** The partition agent pages browse in (cleared between tasks). */
     partition: string;
 };
@@ -145,9 +146,8 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: 
     }
 }
 
-function guestWebContents(): Electron.WebContents[] {
-    const shell = getMainWindow()?.webContents;
-    return webContents.getAllWebContents().filter(wc => wc.getType() === "webview" && !wc.isDestroyed() && (!shell || wc.hostWebContents === shell) && !wc.getURL().startsWith("devtools://"));
+function guestWebContents(deps: EvalDeps): Electron.WebContents[] {
+    return deps.tabs()?.pageContents() ?? [];
 }
 
 async function pageText(wc: Electron.WebContents): Promise<string> {
@@ -173,14 +173,10 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
     const win = getMainWindow();
     if (!win) throw new Error("no main window");
 
-    // Wait until the UI (Vite dev server renderer) has loaded and exposes the agent-tab bridge.
-    const readyBy = Date.now() + 60_000;
-    while (true) {
-        const ready = await win.webContents.executeJavaScript("!!window.__agentTabs").catch(() => false);
-        if (ready) break;
-        if (Date.now() > readyBy) throw new Error("renderer never exposed window.__agentTabs (is the Vite dev server on :5173 up?)");
-        await sleep(500);
-    }
+    // Wait until the UI (Vite dev server renderer) has loaded and asked for its tabs.
+    const tabsReady = deps.tabs()?.ready;
+    const ready = tabsReady ? await withTimeout(tabsReady.then(() => true), 60_000, false) : false;
+    if (!ready) throw new Error("the UI never loaded its tabs (is the Vite dev server up?)");
     // Let the first tab settle.
     await sleep(1500);
 
@@ -273,7 +269,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             // Page state each time the agent model answered (2.8: does the text+URL hash change between turns?).
             const turn = usage.calls.agent ?? 0;
             void (async () => {
-                const surface = await deps.callAgentTabs<AgentTabSurface>("surface", sessionId);
+                const surface = deps.tabs()?.agentSurface(sessionId);
                 const wc = surface?.mode === "webview" && surface.wcId ? webContents.fromId(surface.wcId) : undefined;
                 if (!wc || wc.isDestroyed()) return;
                 const url = wc.getURL();
@@ -399,7 +395,7 @@ function addUsage(t: TaskUsage, event: LlmUsageEvent) {
 }
 
 async function agentTab(deps: EvalDeps, sessionId: string): Promise<Electron.WebContents | undefined> {
-    const surface = await deps.callAgentTabs<AgentTabSurface>("surface", sessionId);
+    const surface = deps.tabs()?.agentSurface(sessionId);
     return surface?.mode === "webview" && surface.wcId ? webContents.fromId(surface.wcId) ?? undefined : undefined;
 }
 
@@ -420,19 +416,20 @@ async function probePage(deps: EvalDeps, sessionId: string) {
 
 /** Clean slate for a task: one tab, cleared page storage, reset test site, start URL loaded. */
 async function resetForTask(cfg: EvalConfig, deps: EvalDeps, sessionId: string, startUrl: string) {
-    const win = getMainWindow();
-    if (!win) throw new Error("no main window");
+    const tabs = deps.tabs();
+    if (!tabs) throw new Error("no main window");
     for (let i = 0; i < 30; i++) {
-        const tabs = (await deps.callAgentTabs<AgentTabInfo[]>("listTabs", sessionId)) ?? [];
-        if (tabs.length <= 1) break;
-        win.webContents.send("agent:close-active-tab");
+        const open = tabs.agentListTabs(sessionId);
+        if (open.length <= 1) break;
+        const active = open.find(t => t.isActive) ?? open[0];
+        tabs.close(active.id);
         await sleep(300);
     }
     await fetch(`${cfg.siteUrl}/api/reset`, { method: "POST" });
     await session.fromPartition(deps.partition).clearStorageData({
         storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage", "websql", "filesystem"],
     });
-    await deps.callAgentTabs("navigate", sessionId, startUrl);
+    await tabs.agentBridge(sessionId).navigate(startUrl);
     const deadline = Date.now() + 25_000;
     const target = new URL(startUrl);
     while (Date.now() < deadline) {
@@ -462,7 +459,7 @@ async function runChecks(cfg: EvalConfig, deps: EvalDeps, sessionId: string, tas
                 ({ pass, detail } = textMatches(answer, check));
                 if (!pass) detail += ` (answer: ${JSON.stringify(answer.slice(0, 200))})`;
             } else if (check.type === "url" || check.type === "pageText") {
-                const tabsToCheck = check.tab === "any" ? guestWebContents() : agentWc ? [agentWc] : [];
+                const tabsToCheck = check.tab === "any" ? guestWebContents(deps) : agentWc ? [agentWc] : [];
                 const seen: string[] = [];
                 for (const wc of tabsToCheck) {
                     const text = check.type === "url" ? wc.getURL() : await pageText(wc);

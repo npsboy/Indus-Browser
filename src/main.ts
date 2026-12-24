@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, session, shell, webContents } from "elec
 import path from "path";
 import { ipcMain } from "electron";
 import { readFileSync } from "fs";
-import { AgentRunError, AgentTabClosedError, createAgentRuntime, type AgentRunResumeState, type AgentRuntime, type AgentTabInfo, type AgentTabSurface } from "./agent/agent";
+import { AgentRunError, AgentTabClosedError, createAgentRuntime, type AgentRunResumeState, type AgentRuntime, type AgentTabBridge } from "./agent/agent";
 import { buildSessionInstruction, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
@@ -13,6 +13,9 @@ import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from
 import { assistantToolCallMessage, MAX_CHAT_TOOL_ROUNDS, readStreamDelta, runChatToolCalls, splitSseData, ToolCallAssembler } from "./chatTools";
 import { chatToolsFor, parseChatActiveTab, type ChatToolContext } from "./chatReadPage";
 import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
+import { allTabPages, isTabPage, shellOfView, viewRole } from "./pageRegistry";
+import { parseOverlayName, TabManager, type PageCommand } from "./tabManager";
+import type { Rect } from "./tabModel";
 
 // A separate profile for side-by-side test runs (e.g. a second checkout on another dev
 // server port). Must be set before app is ready; the benchmark's own profile below wins.
@@ -66,7 +69,7 @@ const BROWSER_PARTITION = "persist:indus-browser";
 // renderer reads this once at startup (window:get-config).
 type WindowConfig = {
     incognito: boolean;
-    // Session partition every <webview> in the window loads pages into.
+    // Session partition the window's pages load into.
     partition: string;
     // Page the first tab of a fresh incognito window opens ("Open link in incognito window").
     initialUrl?: string;
@@ -107,10 +110,25 @@ function endIncognitoSessionIfLast() {
     sessions.forEach((ses) => void wipeSession(ses));
 }
 
-/** The shell (app UI webContents) that owns `contents`: itself, or the host of a <webview>. */
+/** The shell (app UI webContents) that owns `contents`: itself, or the window its page / DevTools / overlay view is in. */
 function shellFor(contents: Electron.WebContents): Electron.WebContents | undefined {
-    const shell = contents.hostWebContents ?? contents;
+    const shell = shellOfView(contents) ?? contents;
     return windowConfigs.has(shell.id) && !shell.isDestroyed() ? shell : undefined;
+}
+
+// shell webContents id -> the TabManager that owns its window's tabs (PLAN.md 3.1)
+const tabManagers = new Map<number, TabManager>();
+
+/** The TabManager of the window `sender` (a shell) belongs to. */
+function tabsFor(sender: Electron.WebContents): TabManager | undefined {
+    const shell = shellFor(sender);
+    return shell ? tabManagers.get(shell.id) : undefined;
+}
+
+/** The regular (non-incognito) window's tabs: where agents work. */
+function mainTabs(): TabManager | undefined {
+    const win = getMainWindow();
+    return win && !win.isDestroyed() ? tabManagers.get(win.webContents.id) : undefined;
 }
 
 function configFor(contents: Electron.WebContents): WindowConfig | undefined {
@@ -132,13 +150,6 @@ function isHttpUrl(url: unknown): url is string {
         return false;
     }
 }
-
-// webContents ids of <webview>s hosting a docked DevTools frontend. Those get
-// a reduced shortcut set (Ctrl+F, Ctrl+R etc. belong to DevTools itself) and
-// must not drive page zoom.
-const devtoolsHostIds = new Set<number>();
-// inspected webContents id -> the DevTools host it has been bound to
-const devtoolsHostByTarget = new Map<number, number>();
 
 /** Sends to the app UI of the window that `contents` lives in. */
 function sendToShell(contents: Electron.WebContents, channel: string, ...args: unknown[]) {
@@ -203,7 +214,11 @@ function resolveShortcut(input: Electron.Input): ShortcutCommand | null {
 // Shortcuts still honoured while focus is inside a docked DevTools panel.
 const DEVTOOLS_HOST_COMMANDS = new Set(["new-tab", "reopen-closed-tab", "close-tab", "devtools", "next-tab", "prev-tab", "select-tab", "focus-address", "new-incognito-window"]);
 
+const shortcutHandled = new WeakSet<Electron.WebContents>();
+
 function attachShortcutHandler(contents: Electron.WebContents) {
+  if (shortcutHandled.has(contents)) return;
+  shortcutHandled.add(contents);
   contents.on("before-input-event", function (event, input) {
         // before-input-event fires for keyDown AND keyUp. Acting on both made
         // every shortcut run twice (Ctrl+T opened two tabs, Ctrl+W closed two).
@@ -211,7 +226,8 @@ function attachShortcutHandler(contents: Electron.WebContents) {
 
         const command = resolveShortcut(input);
         if (!command) return;
-        if (devtoolsHostIds.has(contents.id) && !DEVTOOLS_HOST_COMMANDS.has(command.name)) return;
+        // A docked DevTools frontend keeps Ctrl+F, Ctrl+R etc. for itself.
+        if (viewRole(contents) === "devtools" && !DEVTOOLS_HOST_COMMANDS.has(command.name)) return;
 
         // Escape must still reach the page (dialogs, video players, ...).
         if (command.name !== "escape") event.preventDefault();
@@ -276,7 +292,6 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true,
             nodeIntegration: false,
-            webviewTag: true,
             // Without this, Chromium throttles timers for occluded/minimized
             // windows, which can starve the Vite HMR websocket's heartbeat and
             // trigger a full page reload once the window regains focus.
@@ -297,8 +312,29 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     } else {
         setMainWindow(win);
     }
+
+    // The window's tabs: one WebContentsView per web page (PLAN.md 3.1).
+    const tabs = new TabManager({
+        win,
+        kind: config,
+        guestPreload: path.join(__dirname, "guestPreload.js"),
+        // The random key the agent's page hooks are stored under (agent/hooksKey.ts).
+        pageArguments: [`${AGENT_HOOKS_SWITCH}${AGENT_HOOKS_KEY}`],
+        setUpPage: (contents) => {
+            attachShortcutHandler(contents);
+            attachShieldsToGuest(contents);
+            void applyEmulation(contents);
+        },
+        setUpAuxiliary: (contents) => attachShortcutHandler(contents),
+        isAgentRunning: (sessionId) => !!agentSlots.get(sessionId)?.currentRun,
+        // Incognito tabs live only in memory, for the life of the window.
+        storeFile: incognito ? undefined : path.join(app.getPath("userData"), "tabs.json"),
+    });
+    tabManagers.set(shellId, tabs);
+
     win.on("closed", () => {
         windowConfigs.delete(shellId);
+        tabManagers.delete(shellId);
         if (incognito) endIncognitoSessionIfLast();
         else {
             setMainWindow(null);
@@ -309,14 +345,7 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
 
     attachShortcutHandler(win.webContents);
 
-    // Native pinch-to-zoom scales the whole compositor surface of the
-    // window it's enabled on — for a <webview> guest that means the host
-    // chrome (tabs, toolbar) gets visually stretched right along with the
-    // page, since the guest is just an embedded layer in the host's
-    // compositor. So native visual zoom is left disabled everywhere, and
-    // zoom is instead driven by the 'zoom-changed' event below, which fires
-    // per-webContents (keyboard, ctrl+wheel, or trackpad pinch) and lets us
-    // apply a plain layout zoom (setZoomLevel) to just the webview guest.
+    // The browser UI itself never zooms (pages zoom in their own views).
     win.webContents.setVisualZoomLevelLimits(1, 1);
 
     win.removeMenu();
@@ -331,44 +360,19 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     win.webContents.on("will-navigate", (event, url) => {
         if (url === APP_URL || url.startsWith(`${APP_URL}/`)) return;
         event.preventDefault();
-        win.webContents.send("browser:open-url-in-new-tab", url);
+        tabs.create(url);
     });
 
     win.webContents.setWindowOpenHandler((details) => {
-        win.webContents.send("browser:open-url-in-new-tab", details.url);
+        // The UI's popup overlays: about:blank children it renders into (tabManager.ts).
+        if (details.url === "about:blank" && parseOverlayName(details.frameName)) {
+            return {
+                action: "allow",
+                createWindow: (options) => tabs.adoptOverlay(details.frameName, (options as { webContents: Electron.WebContents }).webContents),
+            };
+        }
+        tabs.create(details.url);
         return { action: "deny" };
-    });
-
-    // Every <webview> guest gets our own small preload (pinch-zoom panning).
-    // Set here rather than as a <webview preload> attribute so pages can't swap it.
-    win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
-        webPreferences.preload = path.join(__dirname, "guestPreload.js");
-        // The random key the agent's page hooks are stored under (agent/hooksKey.ts).
-        webPreferences.additionalArguments = [...(webPreferences.additionalArguments ?? []), `${AGENT_HOOKS_SWITCH}${AGENT_HOOKS_KEY}`];
-        webPreferences.contextIsolation = true;
-        webPreferences.nodeIntegration = false;
-        // Despite the name, this only makes the preload run in subframes too (Node stays
-        // off): the agent's click-listener hooks must be in cross-origin iframes as well.
-        webPreferences.nodeIntegrationInSubFrames = true;
-        // The agent keeps working while the window is in the background; don't let
-        // Chromium throttle the page it's driving.
-        webPreferences.backgroundThrottling = false;
-        // Main decides where an incognito window's pages live, not the <webview>
-        // attribute: every guest (pages and DevTools hosts alike) is forced into
-        // the in-memory incognito partition.
-        if (incognito) {
-            webPreferences.partition = config.partition;
-            params.partition = config.partition;
-        }
-    });
-
-    // Last line of defence: a guest that somehow still landed in an on-disk
-    // session never gets to load anything in an incognito window.
-    win.webContents.on("did-attach-webview", (_event, guest) => {
-        if (incognito && guest.session.isPersistent()) {
-            console.error("[Incognito] Destroying a <webview> attached to a persistent session.");
-            guest.close();
-        }
     });
 
     // The custom title bar swaps its maximize/restore glyph off this.
@@ -378,99 +382,21 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     win.on("blur", () => win.webContents.send("window:blur"));
 }
 
-// Registered once for the whole app. Guests report to the window hosting them
-// (sendToShell), looked up when each event fires.
+// Registered once for the whole app.
 app.on("web-contents-created", function (_event, contents) {
-    // Shells (a window's own UI) are set up in createWindow.
+    // Shells (a window's own UI) are set up in createWindow, tab pages in TabManager.
     if (contents.getType() === "window") return;
     attachShortcutHandler(contents);
 
-    // Keep native page-scale zoom off (see the note in createWindow) and instead
-    // forward zoom requests (trackpad pinch, ctrl+wheel) to the
-    // renderer, which applies a CSS transform: scale() to just this
-    // webview's DOM element — a smooth image-like scale, not a layout
-    // recalculation, and scoped only to the page content.
-    if (contents.getType() === "webview") {
-        attachShieldsToGuest(contents);
-        void applyEmulation(contents);
-        // The limits are reset on navigation, so re-apply them each time
-        // or native pinch can shrink the page below 100%.
-        const lockVisualZoom = () => contents.setVisualZoomLevelLimits(1, 1);
-        lockVisualZoom();
-        contents.on("did-start-navigation", lockVisualZoom);
-        contents.on("did-navigate", lockVisualZoom);
-        contents.on("did-navigate-in-page", lockVisualZoom);
-        contents.on("dom-ready", lockVisualZoom);
-        // Tell the renderer whether each main-frame commit replaced the current
-        // entry (location.replace, replaceState, client-side redirect) or added
-        // one, judged from Chromium's own history; the tab's history list mirrors it.
-        let lastNav = { length: -1, index: -1 };
-        const reportCommit = (url: string, inPlace: boolean) => {
-            const history = contents.navigationHistory;
-            const length = history.length();
-            const index = history.getActiveIndex();
-            const replaced = length === lastNav.length && index === lastNav.index;
-            lastNav = { length, index };
-            sendToShell(contents, "browser:nav-commit", { webContentsId: contents.id, url, inPlace, replaced });
-        };
-        contents.on("did-navigate", (_event, url) => reportCommit(url, false));
-        contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-            if (isMainFrame) reportCommit(url, true);
-        });
-        // Last pointer position in the guest's own (untransformed) coordinates,
-        // used as the anchor point for pinch-zoom.
-        let lastPoint: { x: number; y: number } | undefined;
-        contents.on("input-event", (_event, input) => {
-            const mouse = input as Electron.MouseInputEvent;
-            if (typeof mouse.x === "number" && typeof mouse.y === "number") {
-                lastPoint = { x: mouse.x, y: mouse.y };
-            }
-        });
-        // A new page starts with a fresh guest preload; tell it if we're still zoomed.
-        contents.on("dom-ready", () => {
-            if (pinchZoomedIds.has(contents.id)) contents.send("pinch:zoomed", true);
-        });
-        contents.once("destroyed", () => pinchZoomedIds.delete(contents.id));
-        contents.on("zoom-changed", (_event, zoomDirection) => {
-            if (devtoolsHostIds.has(contents.id)) return;
-            sendToShell(contents, "browser:pinch-zoom", zoomDirection, lastPoint);
-        });
-        contents.on("audio-state-changed", (event) => {
-            sendToShell(contents, "browser:audio-state", { webContentsId: contents.id, audible: event.audible });
-        });
-    }
-
-    // Intercept new-window requests from webview guests (target="_blank", window.open)
-    // and route them to the renderer to open in a new tab instead of a new BrowserWindow.
-    // Ctrl/middle-click arrive as "background-tab" and, like Chrome, must not steal focus.
+    // Nothing else may open windows: new-window requests become tabs of the window they came from.
+    // (TabManager replaces this for its pages, which also handles agents' tabs.)
     contents.setWindowOpenHandler((details) => {
-        sendToShell(contents, "browser:open-url-in-new-tab", details.url, {
-            disposition: details.disposition,
-            openerId: contents.id,
-        });
+        const shell = shellFor(contents);
+        if (shell) tabManagers.get(shell.id)?.create(details.url, { background: details.disposition === "background-tab" });
         return { action: "deny" };
     });
 });
 
-
-// Guests currently pinch-zoomed by the renderer (a CSS scale on the <webview>).
-// Their guest preload (guestPreload.ts) turns two-finger/wheel scrolling into
-// pan deltas while zoomed, which are relayed to the host renderer here.
-const pinchZoomedIds = new Set<number>();
-
-ipcMain.on("browser:set-pinch-zoomed", (_event, webContentsId: number, zoomed: boolean) => {
-    const contents = webContents.fromId(webContentsId);
-    if (!contents || contents.getType() !== "webview") return;
-    if (zoomed) pinchZoomedIds.add(webContentsId);
-    else pinchZoomedIds.delete(webContentsId);
-    contents.send("pinch:zoomed", zoomed);
-});
-
-ipcMain.on("pinch:pan", (event, dx: number, dy: number) => {
-    const guest = event.sender;
-    if (guest.getType() !== "webview" || !pinchZoomedIds.has(guest.id)) return;
-    guest.hostWebContents?.send("browser:pinch-pan", { webContentsId: guest.id, dx, dy });
-});
 
 ipcMain.handle('ping', async () => {
     return 'pong';
@@ -505,77 +431,84 @@ ipcMain.on('clipboard:write-text', (_event, text: string) => {
     if (typeof text === "string") clipboard.writeText(text);
 });
 
+// ---- Tabs (PLAN.md 3.1) ----------------------------------------------------
+// The renderer sends intents for its window's tabs; TabManager applies them and answers
+// with `tabs:state`. Every handler acts on the sender's own window only.
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+ipcMain.on('tabs:init', (event, legacyTabs: unknown) => {
+    const tabs = tabsFor(event.sender);
+    event.returnValue = tabs ? tabs.init(legacyTabs) : { tabs: [], closedCount: 0, agentTabs: {} };
+});
+
+ipcMain.on('tabs:create', (event, request: { id?: string; url?: string; background?: boolean; openerId?: string }) => {
+    tabsFor(event.sender)?.create(str(request?.url), { id: str(request?.id) || undefined, background: !!request?.background, openerId: str(request?.openerId) || undefined });
+});
+
+ipcMain.on('tabs:activate', (event, tabId: string, focusPage?: boolean) => {
+    const tabs = tabsFor(event.sender);
+    if (!tabs) return;
+    tabs.activate(str(tabId));
+    if (focusPage) tabs.focusPage(str(tabId));
+});
+
+ipcMain.on('tabs:close', (event, tabId: string) => tabsFor(event.sender)?.close(str(tabId)));
+ipcMain.on('tabs:close-others', (event, keepId: string, onlyToRight: boolean) => tabsFor(event.sender)?.closeOthers(str(keepId), !!onlyToRight));
+ipcMain.on('tabs:reopen-closed', (event) => { event.returnValue = tabsFor(event.sender)?.reopenClosed() ?? null; });
+ipcMain.on('tabs:reorder', (event, order: unknown) => {
+    if (Array.isArray(order)) tabsFor(event.sender)?.reorder(order.filter((id): id is string => typeof id === "string"));
+});
+ipcMain.on('tabs:navigate', (event, tabId: string, url: string, focusPage?: boolean) => {
+    const tabs = tabsFor(event.sender);
+    if (!tabs) return;
+    tabs.navigate(str(tabId), str(url));
+    if (focusPage) tabs.focusPage(str(tabId));
+});
+ipcMain.on('tabs:commit-url', (event, tabId: string, url: string) => tabsFor(event.sender)?.commitUrl(str(tabId), str(url)));
+ipcMain.on('tabs:back', (event, tabId: string) => tabsFor(event.sender)?.back(str(tabId)));
+ipcMain.on('tabs:forward', (event, tabId: string) => tabsFor(event.sender)?.forward(str(tabId)));
+ipcMain.on('tabs:reload', (event, tabId: string, ignoreCache?: boolean) => tabsFor(event.sender)?.reload(str(tabId), !!ignoreCache));
+ipcMain.on('tabs:stop', (event, tabId: string) => tabsFor(event.sender)?.stop(str(tabId)));
+ipcMain.on('tabs:set-title', (event, tabId: string, title: string) => tabsFor(event.sender)?.setTitle(str(tabId), str(title)));
+ipcMain.on('tabs:toggle-muted', (event, tabId: string) => tabsFor(event.sender)?.toggleMuted(str(tabId)));
+ipcMain.on('tabs:zoom', (event, tabId: string, direction: number) => {
+    tabsFor(event.sender)?.changeZoom(str(tabId), direction > 0 ? 1 : direction < 0 ? -1 : 0);
+});
+ipcMain.on('tabs:find', (event, tabId: string, query: string, forward: boolean, findNext: boolean) => {
+    tabsFor(event.sender)?.find(str(tabId), str(query), forward !== false, !!findNext);
+});
+ipcMain.on('tabs:stop-find', (event, tabId: string) => tabsFor(event.sender)?.stopFind(str(tabId)));
+const PAGE_COMMANDS = new Set<PageCommand>(["copy", "cut", "paste", "undo", "redo", "selectAll", "print", "replaceMisspelling", "copyImageAt", "downloadURL"]);
+ipcMain.on('tabs:page-command', (event, tabId: string, command: PageCommand, arg?: unknown) => {
+    if (PAGE_COMMANDS.has(command)) tabsFor(event.sender)?.pageCommand(str(tabId), command, arg);
+});
+ipcMain.on('tabs:focus-page', (event, tabId: string) => tabsFor(event.sender)?.focusPage(str(tabId)));
+ipcMain.on('tabs:set-page-area', (event, rect: Rect) => tabsFor(event.sender)?.setPageArea(rect));
+ipcMain.on('tabs:track-mouse', (event, on: boolean) => tabsFor(event.sender)?.setTrackMouse(!!on));
+
+// Popup overlays above the pages (see TabManager.adoptOverlay).
+ipcMain.on('overlay:set', (event, slot: string, rect: Rect | null, focusable?: boolean) => {
+    tabsFor(event.sender)?.setOverlay(str(slot), rect ?? null, !!focusable);
+});
+ipcMain.on('overlay:focus', (event, slot: string) => tabsFor(event.sender)?.focusOverlay(str(slot)));
+ipcMain.on('overlay:focus-ui', (event) => {
+    const shell = shellFor(event.sender);
+    if (shell && !shell.isDestroyed()) shell.focus();
+});
+
 // ---- Docked DevTools -------------------------------------------------------
-// The renderer mounts a dedicated <webview> next to the page and hands us both
-// webContents ids; DevTools for that one page then renders inside it instead
-// of a separate window (Electron's documented setDevToolsWebContents flow).
-// A host is bound once per tab and reused on reopen: rebinding to a fresh,
-// un-navigated host each time would leave the old pointer dangling.
+// DevTools for one tab renders in a host view docked beside the page (TabManager).
 
-// A frontend that has just been attached to a fresh host loads with empty
-// panels (nothing in Elements/Console/Sources) until DevTools is closed and
-// opened once more, so the first open of each host is "primed" with one quiet
-// close/reopen cycle once the frontend has loaded.
-const primedDevtoolsHosts = new Set<number>();
-const quietDevtoolsClose = new Set<number>();
-
-ipcMain.on('devtools:open', (_event, targetId: number, hostId: number, inspectAt?: { x: number; y: number }) => {
-    const target = webContents.fromId(targetId);
-    const host = webContents.fromId(hostId);
-    if (!target || !host || target.isDestroyed() || host.isDestroyed()) return;
-
-    const inspect = () => {
-        if (inspectAt && !target.isDestroyed()) target.inspectElement(Math.round(inspectAt.x), Math.round(inspectAt.y));
-    };
-
-    // isDevToolsOpened() only reports Electron-managed DevTools windows and is
-    // always false for an external host like ours, so it isn't consulted here.
-    // openDevTools() is a no-op while the frontend is already attached.
-    if (devtoolsHostByTarget.get(targetId) !== hostId) {
-        target.closeDevTools();
-        devtoolsHostIds.add(hostId);
-        devtoolsHostByTarget.set(targetId, hostId);
-        target.setDevToolsWebContents(host);
-        target.on("devtools-closed", () => {
-            if (quietDevtoolsClose.delete(targetId)) return;
-            sendToShell(target, "devtools:closed", targetId);
-        });
-        target.once("destroyed", () => {
-            devtoolsHostByTarget.delete(targetId);
-            devtoolsHostIds.delete(hostId);
-            primedDevtoolsHosts.delete(hostId);
-        });
-    }
-
-    target.openDevTools();
-
-    if (!primedDevtoolsHosts.has(hostId)) {
-        primedDevtoolsHosts.add(hostId);
-        const prime = () => {
-            if (target.isDestroyed() || host.isDestroyed()) return;
-            setTimeout(() => {
-                if (target.isDestroyed()) return;
-                quietDevtoolsClose.add(targetId);
-                target.closeDevTools();
-                target.openDevTools();
-                // The reopened frontend needs a moment before it accepts a node to select.
-                setTimeout(inspect, 700);
-                setTimeout(inspect, 1500);
-                setTimeout(inspect, 3000);
-            }, 300);
-        };
-        if (host.getURL().startsWith("devtools://") && !host.isLoading()) prime();
-        else host.once("did-finish-load", prime);
-        return;
-    }
-
-    inspect();
+ipcMain.on('devtools:open', (event, tabId: string, inspectAt?: { x: number; y: number }) => {
+    const point = inspectAt && typeof inspectAt.x === "number" && typeof inspectAt.y === "number" ? { x: inspectAt.x, y: inspectAt.y } : undefined;
+    tabsFor(event.sender)?.openDevtools(str(tabId), point);
 });
 
-ipcMain.on('devtools:close', (_event, targetId: number) => {
-    const target = webContents.fromId(targetId);
-    if (target && !target.isDestroyed()) target.closeDevTools();
-});
+ipcMain.on('devtools:close', (event, tabId: string) => tabsFor(event.sender)?.closeDevtools(str(tabId)));
+
+ipcMain.on('devtools:set-bounds', (event, tabId: string, rect: Rect | null) => tabsFor(event.sender)?.setDevtoolsBounds(str(tabId), rect ?? null));
+
 
 // ---- Cookies & site data ---------------------------------------------------
 
@@ -647,7 +580,7 @@ app.whenReady().then(() => {
             slot.runtime.setStopped(true);
             slot.runtime.setPaused(false);
         },
-        callAgentTabs,
+        tabs: () => mainTabs(),
         partition: BROWSER_PARTITION,
     });
 });
@@ -678,16 +611,14 @@ ipcMain.handle('location-mask:set', (event, patch: unknown) => {
     const incognitoShells = [...windowConfigs].filter(([, config]) => config.incognito);
     for (const [, config] of incognitoShells) applyProxy(session.fromPartition(config.partition));
     applyWebRtcPolicy();
-    for (const contents of webContents.getAllWebContents()) {
-        if (contents.getType() === "webview") void applyEmulation(contents);
-    }
+    for (const contents of allTabPages()) void applyEmulation(contents);
     for (const [id] of incognitoShells) webContents.fromId(id)?.send("location-mask:changed", getLocationMask());
     return getLocationMask();
 });
 
 ipcMain.handle('shields:get-tab-state', (_event, webContentsId: number) => {
     const guest = webContents.fromId(webContentsId);
-    if (!guest || guest.getType() !== "webview") return null;
+    if (!isTabPage(guest)) return null;
     let host = "";
     try { host = new URL(guest.getURL()).hostname; } catch { /* not a web page */ }
     const site = siteOf(host);
@@ -703,7 +634,7 @@ ipcMain.handle('shields:set-site', (_event, site: string, up: boolean) => {
 
 // Asked synchronously by every page's guest preload before page scripts run.
 ipcMain.on('shields:page-flags', (event, url: string) => {
-    event.returnValue = { gpc: event.sender.getType() === "webview" && typeof url === "string" && gpcEnabledFor(url) };
+    event.returnValue = { gpc: isTabPage(event.sender) && typeof url === "string" && gpcEnabledFor(url) };
 });
 
 // Read synchronously by the preload, before the UI first renders.
@@ -1023,15 +954,19 @@ ipcMain.on('agent:takeover-done', (event, sessionId: string, id: string) => {
     entry.finish();
 });
 
-/** Calls the UI's agent-tab API (window.__agentTabs, see App.tsx). */
-async function callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T | null> {
-    const win = getMainWindow();
-    if (!win || win.isDestroyed()) return null;
-    const call = `window.__agentTabs ? window.__agentTabs.${method}(${args.map(a => JSON.stringify(a)).join(", ")}) : null`;
-    return win.webContents.executeJavaScript(call).catch((error) => {
-        console.warn(`[Agent] __agentTabs.${method} failed:`, error);
-        return null;
-    });
+/**
+ * How a conversation's agent reaches its tab: straight from the main window's TabManager
+ * (looked up on each call, so a reopened window is picked up).
+ */
+function agentTabsFor(sessionId: string): AgentTabBridge {
+    const bridge = () => mainTabs()?.agentBridge(sessionId);
+    return {
+        surface: async () => (await bridge()?.surface()) ?? null,
+        openTab: async (url) => { await bridge()?.openTab(url); },
+        navigate: async (url) => { await bridge()?.navigate(url); },
+        switchToTab: async (url) => (await bridge()?.switchToTab(url)) === true,
+        listTabs: async () => (await bridge()?.listTabs()) ?? [],
+    };
 }
 
 function agentSlotFor(sessionId: string): AgentSlot {
@@ -1042,13 +977,7 @@ function agentSlotFor(sessionId: string): AgentSlot {
     const runtime = createAgentRuntime({
         approvals,
         emit: (channel, payload) => getMainWindow()?.webContents.send(channel, sessionId, payload),
-        tabs: {
-            surface: () => callAgentTabs<AgentTabSurface>("surface", sessionId),
-            openTab: async (url) => { await callAgentTabs("openTab", sessionId, url); },
-            navigate: async (url) => { await callAgentTabs("navigate", sessionId, url); },
-            switchToTab: async (url) => (await callAgentTabs<boolean>("switchToTab", sessionId, url)) === true,
-            listTabs: async () => (await callAgentTabs<AgentTabInfo[]>("listTabs", sessionId)) ?? [],
-        },
+        tabs: agentTabsFor(sessionId),
     });
     const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals };
     agentSlots.set(sessionId, slot);
@@ -1057,6 +986,8 @@ function agentSlotFor(sessionId: string): AgentSlot {
 
 async function runAgent(request: AgentRunRequest) {
     const slot = agentSlotFor(request.sessionId);
+    // The tab it works in is picked now, while you're still on the tab you asked from.
+    mainTabs()?.claimAgentTab(request.sessionId);
     // A message sent right after Stop must not be dropped: wait for this conversation's
     // stopped run (or any run still in progress) to finish, then start this one.
     while (slot.currentRun) {
