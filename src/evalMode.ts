@@ -18,6 +18,7 @@
  *   `agent:close-active-tab` IPC event.
  */
 
+import { AGENT_HOOKS_EXPR } from "./agent/hooksKey";
 import { app, session, webContents } from "electron";
 import { createHash } from "crypto";
 import { promises as fsp, readFileSync } from "fs";
@@ -254,7 +255,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
 
         let error: string | null = null;
         let setupError: string | null = null;
-        let pageEnv: { visibility: string | null; canCapture: boolean } | null = null;
+        let pageEnv: { visibility: string | null; canCapture: boolean; hooksPresent?: boolean } | null = null;
         try {
             await resetForTask(cfg, deps, sessionId, task.startUrl);
             pageEnv = await probePage(deps, sessionId);
@@ -408,11 +409,13 @@ async function agentTab(deps: EvalDeps, sessionId: string): Promise<Electron.Web
  */
 async function probePage(deps: EvalDeps, sessionId: string) {
     const wc = await agentTab(deps, sessionId);
-    if (!wc || wc.isDestroyed()) return { visibility: null, canCapture: false };
+    if (!wc || wc.isDestroyed()) return { visibility: null, canCapture: false, hooksPresent: false };
     const visibility = await withTimeout(wc.mainFrame.executeJavaScript("document.visibilityState").catch(() => null), 2000, null);
     const image = await withTimeout(wc.capturePage().catch(() => null), 3000, null);
     const size = image && !image.isEmpty() ? image.getSize() : null;
-    return { visibility: typeof visibility === "string" ? visibility : null, canCapture: !!size && size.width > 0 && size.height > 0 };
+    // The agent's page hooks (Symbol-keyed, PLAN.md 1.3): the labeler silently degrades without them.
+    const hooksPresent = await withTimeout(wc.mainFrame.executeJavaScript(`!!${AGENT_HOOKS_EXPR}`).catch(() => null), 2000, null);
+    return { visibility: typeof visibility === "string" ? visibility : null, canCapture: !!size && size.width > 0 && size.height > 0, hooksPresent: hooksPresent === true };
 }
 
 /** Clean slate for a task: one tab, cleared page storage, reset test site, start URL loaded. */
