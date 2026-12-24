@@ -14,10 +14,15 @@ import { assistantToolCallMessage, MAX_CHAT_TOOL_ROUNDS, readStreamDelta, runCha
 import { chatToolsFor, parseChatActiveTab, type ChatToolContext } from "./chatReadPage";
 import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
 
+// A separate profile for side-by-side test runs (e.g. a second checkout on another dev
+// server port). Must be set before app is ready; the benchmark's own profile below wins.
+if (process.env.INDUS_USER_DATA) app.setPath("userData", process.env.INDUS_USER_DATA);
+
 // Benchmark mode (eval/run.js sets INDUS_EVAL); does nothing otherwise. Must run before app is ready.
 prepareEvalMode();
 
-const APP_URL = "http://localhost:5173";
+// The UI's dev server. INDUS_APP_URL points a second checkout at its own Vite port.
+const APP_URL = (process.env.INDUS_APP_URL || "http://localhost:5173").replace(/\/+$/, "");
 
 // On Windows, Chromium marks a window hidden once other windows cover it, and a
 // hidden window's pages drop native input — so the agent's clicks (sendInputEvent)
