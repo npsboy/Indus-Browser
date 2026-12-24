@@ -31,8 +31,36 @@ import {
     prepareScreenshotForModel, scanPageForSensitiveData, sensitiveLabelsFor,
     type ApprovalMode, type SensitiveFieldKind, type SensitiveScanResult, type SensitivityResult,
 } from "./safety";
+import { armPageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUIET_MS } from "./pageActivity";
+import { scrollPollState } from "./settle";
 import { join } from "path";
 import { tmpdir } from "os";
+
+// Action timing (PLAN.md 2.6). Tune all of these against the benchmark (PLAN.md 2.10):
+// time and success rate; too-short waits cause stale-page mistakes. The settle rule
+// after every action (SETTLE_QUIET_MS / SETTLE_CAP_MS) lives in pageActivity.ts.
+/**
+ * Between the native mouseUp and the JS-fallback check (confirmLabeledClick). The check
+ * replays the click from JS if the trusted one never reached the element, so calling it
+ * before the renderer has dispatched a late native click would fire a JS click on top of
+ * it (double action). The mouseDown already went out CLICK_HOLD_MS earlier, so the probe
+ * usually saw the pointerdown by then; this is the margin for the rest. Don't drop it to 0.
+ */
+const CLICK_CONFIRM_DELAY_MS = 50;
+/** How long a single native click holds the button down (some widgets ignore instant clicks). */
+const CLICK_HOLD_MS = 80;
+/** Button hold for each click of a double/triple click. */
+const MULTI_CLICK_HOLD_MS = 40;
+/** After typing or filling text, before the Enter that submits it (lets input / autocomplete handlers run). */
+const ENTER_AFTER_TEXT_MS = 50;
+/** Per-key typing (fields that aren't text inputs: games, canvas): a tiny yield between keys so none are dropped. */
+const KEY_GAP_MS = 5;
+/** Scroll position polling after a scroll: interval, cap, and how long "hasn't moved yet" may mean "not started". */
+const SCROLL_POLL_MS = 50;
+const SCROLL_POLL_CAP_MS = 1000;
+const SCROLL_NO_MOVE_GRACE_MS = 200;
+/** The wait tool's cap, so one call can't stall a run. */
+const MAX_WAIT_SECONDS = 30;
 
 /**
  * How the model picks what to click:
@@ -1597,7 +1625,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             // Straight through the DOM: no focus or native input needed, so it works in a background tab too.
             const result = await fillLabeledElement(currentLabels, cmd.label, cmd.text);
             if (cmd.pressEnter && !result.startsWith("failed")) {
-                await sleepInterruptible(150, 50);
+                await sleepInterruptible(ENTER_AFTER_TEXT_MS, 25);
                 await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
                 return `${result}; pressed Enter`;
             }
@@ -1697,7 +1725,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 webviewInfo.wc.sendInputEvent({ type: 'mouseMove', x: px, y: py });
                 for (let i = 1; i <= clickCount; i++) {
                     webviewInfo.wc.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: i });
-                    await sleepInterruptible(i === 1 && clickCount === 1 ? 80 : 40, 20);
+                    await sleepInterruptible(clickCount === 1 ? CLICK_HOLD_MS : MULTI_CLICK_HOLD_MS, 20);
                     webviewInfo.wc.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: i });
                 }
             };
@@ -1720,8 +1748,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 try {
                     await nativeClick(physX, physY);
                     // Give the renderer time to dispatch the trusted click, then JS-click the
-                    // labelled element only if that click never reached it.
-                    await sleepInterruptible(150, 50);
+                    // labelled element only if that click never reached it (see CLICK_CONFIRM_DELAY_MS:
+                    // checking too early would add a JS click on top of a late native one).
+                    await sleepInterruptible(CLICK_CONFIRM_DELAY_MS, 25);
                     const landed = await confirmLabeledClick(currentLabels, cmd.label);
                     console.log(landed
                         ? `[Agent] Native click reached label ${cmd.label} at ${physX},${physY}.`
@@ -2079,13 +2108,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return agentStopped;
     }
 
-    /**
-     * Waits for the DOM in the active webview's guest page to settle after an action.
-     * Uses a debounced MutationObserver — resolves only once mutations have stopped
-     * arriving for DEBOUNCE_MS, so small cascading changes (e.g. dropdowns, animations)
-     * are fully captured before the agent takes its next screenshot.
-     * Always waits at least MIN_DELAY_MS regardless of how fast the DOM settles.
-     */
+    /** Longest wait for a navigation a click started (ad-heavy pages may never stop loading). */
     const PAGE_LOAD_TIMEOUT_MS = 5000;
 
     /** Waits until the main frame finishes loading or `timeoutMs` passes, whichever comes first. */
@@ -2113,61 +2136,49 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    async function waitForDomChange(timeout: number): Promise<void> {
+    /**
+     * After an action: waits until the agent's page has had no DOM change or navigation
+     * for SETTLE_QUIET_MS (counted from `since`, the action's end) and isn't loading,
+     * capped at SETTLE_CAP_MS (pageActivity.ts). A page that is already still returns
+     * in about SETTLE_QUIET_MS. Stop / Pause interrupt it.
+     */
+    async function waitForPageToSettle(since: number): Promise<void> {
         throwIfStopped();
-        const MIN_DELAY_MS = 1200;
-        const DEBOUNCE_MS  = 400;   // wait this long after the last mutation before resolving
-        const MAX_FROM_FIRST_MS = 3000; // hard cap from first detected mutation
-
-        const minDelay = sleepInterruptible(MIN_DELAY_MS, 100);
-        // Node-side timeout — guards against a stuck executeJavaScript call
-        const nodeTimeout = sleepInterruptible(timeout, 100);
-        const webviewInfo = await getAgentSurface();
-        if (!webviewInfo) {
-            await Promise.all([minDelay, nodeTimeout]);
+        const surface = await getAgentSurface();
+        if (!surface || surface.kind !== "webview") {
+            // The New Tab page (part of the browser window) has no page observer.
+            await sleepInterruptible(Math.max(0, SETTLE_QUIET_MS - (Date.now() - since)), 25);
             return;
         }
-        const guestWc = webviewInfo.wc;
-        // Race the injected debounced MutationObserver against the Node-side timeout so
-        // that if the JS context is destroyed (e.g. page navigation) we don't hang.
-        const domChangePromise = Promise.race([
-            guestWc.executeJavaScript(`
-                new Promise(resolve => {
-                    let debounceTimer = null;
-                    let firstMutationTimer = null;
+        const started = Date.now();
+        const outcome = await waitForSettle(surface.wc, { since, check: throwIfStopped });
+        if (outcome === "cap") console.log(`[Agent] Page still changing after ${SETTLE_CAP_MS}ms; continuing anyway.`);
+        else console.log(`[Agent] Page settled after ${Date.now() - started}ms.`);
+    }
 
-                    const settle = () => {
-                        if (debounceTimer) clearTimeout(debounceTimer);
-                        if (firstMutationTimer) clearTimeout(firstMutationTimer);
-                        observer.disconnect();
-                        resolve();
-                    };
-
-                    const observer = new MutationObserver(() => {
-                        // Cap total wait from first mutation so a continuously-mutating
-                        // page (e.g. live ticker) doesn't stall the agent indefinitely.
-                        if (!firstMutationTimer) {
-                            firstMutationTimer = setTimeout(settle, ${MAX_FROM_FIRST_MS});
-                        }
-                        // Keep resetting the debounce window on every mutation.
-                        clearTimeout(debounceTimer);
-                        debounceTimer = setTimeout(settle, ${DEBOUNCE_MS});
-                    });
-
-                    observer.observe(document.documentElement, {
-                        childList: true,
-                        subtree: true,
-                        attributes: true,
-                        characterData: true
-                    });
-
-                    // Hard outer timeout matches the caller's timeout parameter.
-                    setTimeout(settle, ${timeout});
-                })
-            `).catch(() => {}),
-            nodeTimeout,
-        ]);
-        await Promise.all([minDelay, domChangePromise]);
+    /**
+     * After a scroll (or a key that may scroll): polls the scroll position until two reads
+     * in a row agree, instead of a fixed wait for smooth scrolling. Returns the last read.
+     */
+    async function waitForScrollToStop(wc: Electron.WebContents, before: ScrollPosition): Promise<ScrollPosition | undefined> {
+        const start = Date.now();
+        let previous: ScrollPosition | undefined;
+        while (true) {
+            throwIfStopped();
+            const current = await getScrollPosition(wc);
+            if (!current) return previous;
+            const state = scrollPollState({
+                before: before.y,
+                previous: previous ? previous.y : null,
+                current: current.y,
+                elapsedMs: Date.now() - start,
+                noMoveGraceMs: SCROLL_NO_MOVE_GRACE_MS,
+                capMs: SCROLL_POLL_CAP_MS,
+            });
+            if (state !== "wait") return current;
+            previous = current;
+            await sleepInterruptible(SCROLL_POLL_MS, 25);
+        }
     }
 
     type PastAction = { tool: string; parameters: any; explanation: string; result?: string };
@@ -2614,8 +2625,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         // The model's own risk flag feeds the approval gate.
                         if (tool_arguments.risk !== undefined) cmd.risk = tool_arguments.risk;
                         console.log("Executing command:", cmd);
+                        // Watch the page for changes from before the action, so ones that happen
+                        // instantly are seen by the settle wait below (pageActivity.ts).
+                        if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
                         // fill / select_option report what the field now holds, so the agent can check without a screenshot.
                         let actionResult: string | undefined = await executeCommand(cmd);
+                        const actionEndedAt = Date.now();
                         throwIfStopped();
 
                         // After a click, capture what element is now focused so the LLM
@@ -2623,9 +2638,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
                             // Report where the scroll ended up (keys like PageDown/Space/End scroll too),
                             // so the agent knows what it has already looked at.
-                            await sleepInterruptible(400, 50); // smooth scrolling
                             const surface = await getAgentSurface();
-                            const scrollAfter = surface?.kind === "webview" ? await getScrollPosition(surface.wc) : undefined;
+                            const scrollAfter = surface?.kind === "webview" ? await waitForScrollToStop(surface.wc, scrollBefore) : undefined;
                             if (scrollAfter && (cmd.type === "agent:scroll" || Math.abs(scrollAfter.y - scrollBefore.y) >= 2)) {
                                 actionResult = describeScrollChange(scrollBefore, scrollAfter, cmd.type === "agent:scroll" && !!cmd.element);
                             }
@@ -2702,7 +2716,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                                 if (!(await jevSeesStuckLoop(instruction, currentTask, pushedAction))) {
                                     throwIfStopped();
                                     console.log("Repetition judged to be progress; skipping supervisor.");
-                                    await waitForDomChange(1500);
+                                    await waitForPageToSettle(actionEndedAt);
                                     continue;
                                 }
                                 throwIfStopped();
@@ -2731,8 +2745,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             }
                         }
 
-                        // Wait for any DOM change in the webview.
-                        await waitForDomChange(1500);
+                        // Let the page settle before the next observation.
+                        await waitForPageToSettle(actionEndedAt);
                     } catch (error) {
                         if (error instanceof AgentPausedError) {
                             if (await waitIfPaused()) break;
