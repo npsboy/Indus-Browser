@@ -51,9 +51,9 @@ const TARGETING_MODE: TargetingMode = "labels";
 type ObservationMode = "dom" | "visual";
 const DEFAULT_OBSERVATION_MODE: ObservationMode = "dom";
 
-const agentPrompt = readFileSync(join(__dirname, TARGETING_MODE === "labels" ? "prompts/agent-prompt.md" : "prompts/agent-prompt-grid.md"), "utf-8");
+const basePrompt = readFileSync(join(__dirname, TARGETING_MODE === "labels" ? "prompts/agent-prompt.md" : "prompts/agent-prompt-grid.md"), "utf-8");
 
-/** Task-specific tips, kept out of the main prompt and sent only while they apply (see tipsContext). */
+/** Task-specific tips. All of them go into the static (cached) system prompt (PLAN.md 2.3). */
 interface TaskTip { id: string; description: string; text: string }
 const taskTips: TaskTip[] = readFileSync(join(__dirname, "prompts/task-tips.md"), "utf-8")
     .replace(/<!--[\s\S]*?-->/g, "")
@@ -68,6 +68,8 @@ const taskTips: TaskTip[] = readFileSync(join(__dirname, "prompts/task-tips.md")
             text: body.join("\n").trim(),
         };
     });
+const agentPrompt = taskTips.length === 0 ? basePrompt
+    : `${basePrompt.trimEnd()}\n\n**Task tips** (use one only when it fits what you are doing):\n\n${taskTips.map(t => `### ${t.description || t.id}\n${t.text}`).join("\n\n")}\n`;
 const plannerPrompt =readFileSync(join(__dirname, "prompts/planner-prompt.md"), "utf-8");
 const completionCheckPrompt = readFileSync(join(__dirname, "prompts/completion-check-prompt.md"), "utf-8");
 const progressCheckPrompt = readFileSync(join(__dirname, "prompts/progress-check-prompt.md"), "utf-8");
@@ -75,36 +77,21 @@ const supervisorPrompt = readFileSync(join(__dirname, TARGETING_MODE === "labels
 const supervisorInstruction = readFileSync(join(__dirname, "prompts/supervisor-instruction.md"), "utf-8").trim();
 // Questions for the decision model (Jev): typed questions, not chat prompts.
 const repetitionQuestion = JSON.parse(readFileSync(join(__dirname, "prompts/jev/repetition-question.json"), "utf-8"));
-const tipQuestion = JSON.parse(readFileSync(join(__dirname, "prompts/jev/tip-question.json"), "utf-8"));
 /** Below this, a "progressing" verdict from Jev still goes to the supervisor. */
 const REPETITION_CHECK_MIN_CONFIDENCE = 0.7;
 const simpleTaskQuestion = JSON.parse(readFileSync(join(__dirname, "prompts/jev/simple-task-question.json"), "utf-8"));
 /** How sure the decider must be that a task is simple before the planner is skipped. */
 const SKIP_PLANNER_MIN_CONFIDENCE = 0.8;
-/** Yes/no questions on whether an optional block of context is needed, keyed by context id. */
+/** Yes/no questions for the planning decider (planner notepad / screenshot); goes with the planner (PLAN.md 2.4). */
 const contextQuestions: Record<string, unknown> = JSON.parse(readFileSync(join(__dirname, "prompts/jev/context-questions.json"), "utf-8"));
-/** An optional block is attached once the decider gives at least this probability that it's needed. */
-const CONTEXT_MIN_PROBABILITY = 0.5;
-
-/**
- * Optional blocks of an agent call. Each is sent only when the decider thinks it's needed (or
- * couldn't be asked), or when the agent asked for it with get_context; otherwise the agent is
- * told it was left out.
- */
+/** Context blocks of an agent call. All are always sent when present (no decider withholding, PLAN.md 2.3). */
 type ContextId = "conversation" | "open_tabs" | "scroll_position" | "step_delay" | "older_actions";
-/** What the agent is told about each block when it is left out. */
-const CONTEXT_DESCRIPTIONS: Record<ContextId, string> = {
-    conversation: "the overall request this step is part of, including the conversation so far",
-    open_tabs: "the list of open tabs (titles and URLs)",
-    scroll_position: "where the page is scrolled and how long it is",
-    step_delay: "the wait the planner set before each of your steps, and why",
-    older_actions: "your older past actions in this task (only the last few are shown)",
-};
-const CONTEXT_IDS = Object.keys(CONTEXT_DESCRIPTIONS) as ContextId[];
-/** Past actions always sent with an agent call; older ones (up to MAX_PAST_ACTIONS_SHOWN) are optional. */
+/** Past actions sent with an agent call: the last RECENT_ACTIONS_ALWAYS_SHOWN, plus older ones up to MAX_PAST_ACTIONS_SHOWN. */
 const RECENT_ACTIONS_ALWAYS_SHOWN = 5;
 const MAX_PAST_ACTIONS_SHOWN = 20;
 
+/** The planning decider's yes/no answer counts as "needed" from this probability (or when missing). */
+const CONTEXT_MIN_PROBABILITY = 0.5;
 /** True when the decider's yes/no answer for `key` is missing or at least CONTEXT_MIN_PROBABILITY. */
 function deciderSaysNeeded(answers: any, key: string): boolean {
     const p = answers?.[key]?.noul;
@@ -593,99 +580,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return `${header}[${hidden} characters of older notes hidden — call read_notes to see everything, or tidy up with write_notes mode "replace"]\n${tail}${footer}`;
     }
 
-    /** Tip topics the agent asked for with get_tips; they stay on for the rest of the run. */
-    const requestedTips = new Set<string>();
-    /** Tip the decision model picked for the current situation; null if it picked none or couldn't be reached. */
-    let autoTipId: string | null = null;
-    /** Tips included in the previous step, so the UI is told only when a tip newly arrives. */
-    let tipsSentLastStep = new Set<string>();
-    let lastDecisionHost: string | undefined;
-    let stepsSinceDecision = Infinity;
-    /** How often the decision model is asked again on the same site (it is always asked again when the site changes). */
-    const TIP_DECISION_EVERY_STEPS = 4;
-
-    /** Optional context the agent asked for with get_context; it stays on for the rest of the session. */
-    const pinnedContext = new Set<ContextId>();
-    /** Optional context the decider judged needed at its last decision; null (not asked yet, or it failed) means send it all. */
-    let deciderContext: Set<ContextId> | null = null;
-    /** Which optional blocks were present at the last decision, so a new one (e.g. a second tab) gets decided right away. */
-    let decidedContextIds = "";
-
-    /**
-     * Asks the backend's decision model (Jev, via the decider role), in one request, whether one
-     * of the tips fits the current situation and which optional context blocks the agent needs.
-     * Runs when the site changes, every few steps after that, and when the set of optional blocks
-     * changes; never throws. A failure means no automatic tip and all optional context.
-     */
-    async function decideStepContext(userPrompt: string, currentUrl: string | undefined, optional: Partial<Record<ContextId, string>>): Promise<void> {
-        let host: string | undefined;
-        try { host = currentUrl ? new URL(currentUrl).hostname : undefined; } catch { /* not a URL */ }
-        stepsSinceDecision++;
-        const sameSite = host === lastDecisionHost;
-        const presentIds = CONTEXT_IDS.filter(id => optional[id] !== undefined);
-        const contextChanged = presentIds.join(",") !== decidedContextIds;
-        if (sameSite && stepsSinceDecision < TIP_DECISION_EVERY_STEPS && !contextChanged) return;
-        // A tip picked on this site stays until the site changes: re-asking mid-task (e.g. mid-game)
-        // can drop it just when it's needed. New site → start fresh.
-        if (!sameSite) autoTipId = null;
-        const askTip = taskTips.length > 0 && !autoTipId;
-        // Context the agent asked for is always sent, so there's nothing to decide about it.
-        const contextIds = presentIds.filter(id => !pinnedContext.has(id));
-        lastDecisionHost = host;
-        stepsSinceDecision = 0;
-        decidedContextIds = presentIds.join(",");
-        if (!askTip && contextIds.length === 0) return;
-
-        const questions: Record<string, unknown> = Object.fromEntries(contextIds.map(id => [`ctx_${id}`, contextQuestions[id]]));
-        if (askTip) {
-            questions.tip = {
-                ...tipQuestion,
-                criteria: {
-                    ...tipQuestion.criteria,
-                    ...Object.fromEntries(taskTips.map(t => [t.id, t.description])),
-                },
-            };
-        }
-        try {
-            const answers = await askDecider({
-                task: userPrompt,
-                current_url: currentUrl ?? "",
-                recent_actions: past_actions.slice(-5).map(a => `${a.tool}: ${a.explanation ?? ""}${a.result ? ` (${a.result})` : ""}`),
-                agent_notepad: agentNotes.slice(-1500),
-                ...(contextIds.length > 0
-                    ? { available_context: Object.fromEntries(contextIds.map(id => [id, optional[id]!.trim().slice(0, 400)])) }
-                    : {}),
-            }, questions, AbortSignal.timeout(5000));
-            if (askTip) {
-                const choice = answers.tip?.choice;
-                autoTipId = taskTips.some(t => t.id === choice) ? choice : null;
-                console.log(`[Agent] tip decision: ${autoTipId ?? "none"}`);
-            }
-            deciderContext = new Set(contextIds.filter(id => deciderSaysNeeded(answers, `ctx_${id}`)));
-            if (contextIds.length > 0) {
-                console.log(`[Agent] context decision: ${contextIds.map(id => `${id}=${answers[`ctx_${id}`]?.noul ?? "?"}`).join(", ")}`);
-            }
-        } catch (error) {
-            console.warn("[Agent] tip/context decision failed:", error);
-            if (askTip) autoTipId = null;
-            deciderContext = null;
-        }
-    }
-
-    /** Tells the agent which optional context was left out and how to get it. */
-    function withheldContextNote(withheld: ContextId[]): string {
-        if (withheld.length === 0) return "";
-        return `\n\nLeft out to keep this message short (a helper judged it not needed right now). If you need one, call get_context with its id and it will be included in every later step:\n${withheld.map(id => `- ${id}: ${CONTEXT_DESCRIPTIONS[id]}`).join("\n")}`;
-    }
-
-    /** get_context tool: turn on an optional context block by id for the rest of the session. Returns the result shown to the model. */
-    function applyGetContext(item: string): string {
-        const id = CONTEXT_IDS.find(c => c === item.trim().toLowerCase());
-        if (!id) return `no context "${item}". Available: ${CONTEXT_IDS.join(", ")}`;
-        pinnedContext.add(id);
-        return `${id} is included in every later step (whenever there is any)`;
-    }
-
     /** The agent's tab as of the last check; when it changes, the agent has more than one tab in play. */
     let lastOwnTabId: string | undefined;
 
@@ -700,45 +594,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const moved = lastOwnTabId !== undefined && own.id !== lastOwnTabId;
         lastOwnTabId = own.id;
         if (!moved) return undefined;
-        pinnedContext.add("open_tabs");
         return own;
-    }
-
-    /**
-     * Task-specific tips for this step: the one the decision model picked, plus any the agent
-     * asked for by name. Automatic ones are labelled as such. Tips not shown yet are listed by id
-     * and description, so the agent can request one with get_tips.
-     */
-    function tipsContext(): string {
-        const requested = taskTips.filter(tip => requestedTips.has(tip.id));
-        const automatic = taskTips.filter(tip => !requestedTips.has(tip.id) && tip.id === autoTipId);
-        const available = taskTips.filter(tip => !requested.includes(tip) && !automatic.includes(tip));
-        // Tell the UI about a tip the first time it's sent (and again if it was dropped and comes back).
-        const sentNow = new Map<string, boolean>([...requested.map(t => [t.id, false] as const), ...automatic.map(t => [t.id, true] as const)]);
-        for (const [id, auto] of sentNow) {
-            if (!tipsSentLastStep.has(id)) {
-                const tip = taskTips.find(t => t.id === id)!;
-                emit("agent:tip", { id, auto, description: tip.description, text: tip.text });
-            }
-        }
-        tipsSentLastStep = new Set(sentNow.keys());
-        let out = "";
-        if (requested.length > 0) out += `\n\n=== TIPS YOU ASKED FOR ===\n${requested.map(t => t.text).join("\n\n")}\n=== END OF TIPS ===`;
-        if (automatic.length > 0) {
-            out += `\n\n=== AUTOMATICALLY ADDED TIP — a helper picked this for you; you did not ask for it, and it may or may not be useful. Use it only if it fits what you are doing, otherwise ignore it. ===\n${automatic.map(t => t.text).join("\n\n")}\n=== END OF TIP ===`;
-        }
-        if (available.length > 0) {
-            out += `\n\nMore tips are available — call get_tips with the topic if one fits what you're stuck on:\n${available.map(t => `- ${t.id}: ${t.description}`).join("\n")}`;
-        }
-        return out;
-    }
-
-    /** get_tips tool: turn on a tip topic by id (or list the topics). Returns the result shown to the model. */
-    function applyGetTips(topic: string): string {
-        const tip = taskTips.find(t => t.id === topic.trim().toLowerCase());
-        if (!tip) return `no tip topic "${topic}". Available: ${taskTips.map(t => t.id).join(", ")}`;
-        requestedTips.add(tip.id);
-        return `tip "${tip.id}" is included in your next steps`;
     }
 
     /**
@@ -1019,7 +875,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const formatActions = (from: number, to: number) => past_actions.slice(from, to).map((a, i) => `${from + i + 1}. ${JSON.stringify(a)}`).join("\n");
         const firstShownAction = Math.max(0, past_actions.length - MAX_PAST_ACTIONS_SHOWN);
         const firstRecentAction = Math.max(0, past_actions.length - RECENT_ACTIONS_ALWAYS_SHOWN);
-        // Optional blocks: sent only if the decider thinks they're needed or the agent asked for them.
+        // Context blocks, sent whenever present.
         const optional: Partial<Record<ContextId, string>> = {};
         // A sub-task (or a supervisor's refined prompt) on its own loses the conversation it came from.
         if (overallRequest) optional.conversation = `\n\nOverall request this is part of (including the conversation so far):\n${overallRequest}\n`;
@@ -1038,11 +894,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             : elements
                 ? `\nInteractive elements on screen (label, element):\n${untrusted(formatElementList(elements), currentUrl)}`
                 : "";
-        await decideStepContext(userPrompt, currentUrl, optional);
-        throwIfStopped();
-        const sends = (id: ContextId) => optional[id] !== undefined && (pinnedContext.has(id) || !deciderContext || deciderContext.has(id));
-        const block = (id: ContextId) => sends(id) ? optional[id]! : "";
-        const withheld = CONTEXT_IDS.filter(id => optional[id] !== undefined && !sends(id));
+        const block = (id: ContextId) => optional[id] ?? "";
         const actionsText = [block("older_actions"), formatActions(firstRecentAction, past_actions.length)].filter(Boolean).join("\n");
         const contextName = (id: ContextId) => id.replace(/_/g, " ");
         const attached = [
@@ -1051,10 +903,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             past_actions.length > 0 && "past actions",
             agentNotes && "notepad",
             pageTextNextCall && "page text",
-            ...new Set([...requestedTips, ...(autoTipId ? [autoTipId] : [])].map(id => `${id} tip`)),
-            ...CONTEXT_IDS.filter(sends).map(contextName),
+            ...(Object.keys(optional) as ContextId[]).map(contextName),
         ].filter(Boolean);
-        console.log(`context added: ${attached.join(", ") || "none"}${withheld.length > 0 ? ` context withheld: ${withheld.map(contextName).join(", ")}` : ""}`);
+        console.log(`context added: ${attached.join(", ") || "none"}`);
         pendingFetchAbortController = new AbortController();
         let response: Response;
         try {
@@ -1066,7 +917,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                     ...(past_actions.length > 0
                         ? [{ role: "system" as const, content: "Previous actions taken so far:\n" + actionsText }]
                         : []),
-                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("step_delay")}${block("open_tabs")}${elementsContext}${notesContext()}${tipsContext()}${pageTextNextCall}${withheldContextNote(withheld)}` }
+                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("step_delay")}${block("open_tabs")}${elementsContext}${notesContext()}${pageTextNextCall}` }
                 ], imageurl || undefined),
                 tools: TARGETING_MODE === "labels" ? LABEL_MODE_TOOLS : GRID_MODE_TOOLS,
                 // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
@@ -2098,10 +1949,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             cmd = { type: "agent:read_notes" };
         } else if (tool.name === "read_page") {
             cmd = { type: "agent:read_page", maxWords: tool_arguments.max_words, wholePage: tool_arguments.whole_page === true || tool_arguments.whole_page === "true" };
-        } else if (tool.name === "get_tips") {
-            cmd = { type: "agent:get_tips", topic: String(tool_arguments.topic ?? "") };
-        } else if (tool.name === "get_context") {
-            cmd = { type: "agent:get_context", item: String(tool_arguments.item ?? "") };
         } else if (tool.name === "change_step_delay") {
             cmd = { type: "agent:change_step_delay", seconds: tool_arguments.seconds, reason: typeof tool_arguments.reason === "string" ? tool_arguments.reason.trim() : "" };
         } else if (tool.name === "request_screenshot") {
@@ -2395,13 +2242,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             throw new Error("Agent is already running. Stop the current run before starting a new one.");
         }
         agentRunning = true;
-        // A new request gets a fresh tip decision; the sticky tip only lasts within a run.
-        autoTipId = null;
-        lastDecisionHost = undefined;
-        stepsSinceDecision = Infinity;
-        // Context decisions are per run too; context the agent asked for (pinnedContext) stays for the session.
-        deciderContext = null;
-        decidedContextIds = "";
         lastOwnTabId = undefined;
         gateFiredThisRun = false;
         lastPageSafety = null;
@@ -2689,24 +2529,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             continue;
                         }
 
-                        if (cmd.type === "agent:get_tips") {
-                            const tipsResult = applyGetTips(cmd.topic);
-                            console.log(`[Agent] get_tips: ${tipsResult}`);
-                            const tipsExplanation = tool_arguments.explanation || "Looked up tips.";
-                            past_actions.push({ tool: tool.name, parameters: { topic: cmd.topic }, explanation: tipsExplanation, result: tipsResult });
-                            emit("agent:action", tipsExplanation);
-                            continue;
-                        }
-
-                        if (cmd.type === "agent:get_context") {
-                            const contextResult = applyGetContext(cmd.item);
-                            console.log(`[Agent] get_context: ${contextResult}`);
-                            const contextExplanation = tool_arguments.explanation || "Asked for more context.";
-                            past_actions.push({ tool: tool.name, parameters: { item: cmd.item }, explanation: contextExplanation, result: contextResult });
-                            emit("agent:action", contextExplanation);
-                            continue;
-                        }
-
                         if (cmd.type === "agent:change_step_delay") {
                             const seconds = toNumberIfFinite(cmd.seconds);
                             let delayResult: string;
@@ -2726,7 +2548,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         }
 
                         if (cmd.type === "agent:request_screenshot" || cmd.type === "agent:set_mode") {
-                            // Only changes how the next step sees the page, so like get_tips it skips the
+                            // Only changes how the next step sees the page, so like the notepad tools it skips the
                             // browser action, the repetition check and the DOM wait.
                             let modeResult: string;
                             if (cmd.type === "agent:request_screenshot") {

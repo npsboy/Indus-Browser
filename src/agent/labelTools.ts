@@ -266,36 +266,6 @@ export const LABEL_MODE_TOOLS = [
     {
         type: "function",
         function: {
-            name: "get_tips",
-            description: "Ask for task-specific tips when you are stuck or looping (e.g. topic \"shopping\" when a cart quantity won't go down). The tips are then shown in every later step. Unknown topics return the list of available ones.",
-            parameters: {
-                type: "object",
-                properties: {
-                    topic: { type: "string", description: "The tip topic id, e.g. \"shopping\"." },
-                    explanation: { type: "string", description: "one tiny sentence describing why you need the tips." },
-                },
-                required: ["topic"]
-            }
-        }
-    },
-    {
-        type: "function",
-        function: {
-            name: "get_context",
-            description: "Ask for context that was left out of your step because it didn't look needed (listed at the end of your message under \"Left out\"). It is then included in every later step.",
-            parameters: {
-                type: "object",
-                properties: {
-                    item: { type: "string", enum: ["conversation", "open_tabs", "scroll_position", "step_delay", "older_actions"], description: "The id of the left-out context you need." },
-                    explanation: { type: "string", description: "one tiny sentence describing why you need it." },
-                },
-                required: ["item"]
-            }
-        }
-    },
-    {
-        type: "function",
-        function: {
             name: "change_step_delay",
             description: "Change the wait before each of your steps for the rest of the task. Raise it when the page needs time to react between actions (e.g. an opponent's move in a board game, slow loading); lower it (0 for none) when no waiting is needed anymore. The screenshot is taken after this wait.",
             parameters: {
