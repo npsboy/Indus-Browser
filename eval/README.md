@@ -112,13 +112,18 @@ Per task (in the results JSON):
 - `success`: every check passed, no timeout, not stopped by the budget.
 - `steps`: model turns of the agent role (one `agent` LLM call = one turn). `llmCalls` counts
   calls per role (planner, supervisor, decider, ...).
-- `tokens`: prompt / completion / cached prompt tokens over all roles, as OpenRouter reports.
+- `tokens`: prompt / completion / cached prompt tokens over all chat-completion roles, as
+  OpenRouter reports. The decision model (Jev, `decider`) reports input/output tokens instead;
+  those are left out of the totals (so the cache hit rate stays meaningful) but appear, with
+  calls and cost per role, in `byRole` (added after the baseline, which lacks it).
+- `costUsd` includes every role, the decider too.
 - `costUsd`: sum of OpenRouter's `usage.cost` for all calls of the task.
 - `wallMs`: from starting the run to the run finishing (excludes setup and checks).
 - `answer`, `warnings`, `finalUrl`, `error`, `checks` (each with a reason when it failed).
 - `eventLoop`: main-process event-loop delay during the task (`perf_hooks.monitorEventLoopDelay`,
   10 ms resolution): p50 / p99 / max / mean in ms. High p99/max means something blocked the main
-  thread (PLAN 3.4). Values near the 10 ms resolution are noise.
+  thread (PLAN 3.4). On Windows the timer tick is ~15.6 ms, so a p50 around 15-16 ms is the
+  idle floor, not a stall; look at p99 and max.
 - `pageEnv`: `visibility` and `canCapture` of the start page. Anything other than
   `visible`/`true` means the page was not rendering (locked screen, occlusion), and screenshot or
   visual results of that task are not trustworthy.
@@ -130,6 +135,25 @@ Per task (in the results JSON):
 Per run (`summary`): pass count and success rate, average steps, token totals, **cache hit rate**
 (cached / prompt tokens, 2.9), total cost, average and total wall time, and whole-run event-loop
 delay.
+
+## Baseline (2026-12-24, agent before any PLAN 2.x change)
+
+`results/2026-12-24T15-43-16_baseline.json`: 20/25 passed (80%), 8.8 model turns per task on
+average, 1.28M prompt / 170k completion tokens, cache hit rate 75%, $0.38 for the whole suite,
+53 s per task on average. Main-thread event loop: p50 15.9 ms (idle floor), p99 25 ms, one 2.4 s
+stall (during long-booking).
+
+Failures, all agent behaviour rather than task bugs:
+- canvas-click: label mode can only click an element's centre, so every click missed (timeout).
+- carousel-promo: one agent reply ran away to 65,536 completion tokens (no max_tokens), timeout.
+- live-example-link: answered IANA only after the completion check corrected it, and by then had
+  wandered on to icann.org, so the "visited iana.org" check failed.
+- multitab-code: refused, calling the access code a credential (it passed in a debug run: flaky).
+- shop-checkout: filled everything, then used `warn` to "confirm" before placing the order, and
+  stopped.
+
+Cost by role: the agent model is very cheap; most of the money goes to the Sonnet-class roles
+(planner, supervisor, completion check).
 
 ## Hooks in the app (keep them working)
 

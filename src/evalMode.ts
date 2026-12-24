@@ -320,6 +320,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             checks,
             steps: usage.calls.agent ?? 0,
             llmCalls: usage.calls,
+            byRole: Object.fromEntries(Object.entries(usage.byRole).map(([k, v]) => [k, { ...v, costUsd: +v.costUsd.toFixed(6) }])),
             tokens: { prompt: usage.prompt, completion: usage.completion, cached: usage.cached },
             costUsd: +usage.costUsd.toFixed(6),
             costEstimated: usage.estimated,
@@ -352,29 +353,41 @@ type TaskUsage = {
     cached: number;
     costUsd: number;
     estimated: boolean;
+    /** Per role: calls, tokens (decider/Jev reports input/output tokens; those are NOT in the totals above), cost. */
+    byRole: Record<string, { calls: number; prompt: number; completion: number; cached: number; costUsd: number }>;
     onAgentTurn: () => void;
 };
 
 function newTaskUsage(): TaskUsage {
-    return { calls: {}, prompt: 0, completion: 0, cached: 0, costUsd: 0, estimated: false, onAgentTurn: () => {} };
+    return { calls: {}, prompt: 0, completion: 0, cached: 0, costUsd: 0, estimated: false, byRole: {}, onAgentTurn: () => {} };
 }
 
 function addUsage(t: TaskUsage, event: LlmUsageEvent) {
     t.calls[event.role] = (t.calls[event.role] ?? 0) + 1;
+    const role = (t.byRole[event.role] ??= { calls: 0, prompt: 0, completion: 0, cached: 0, costUsd: 0 });
+    role.calls++;
     const u = event.usage;
     if (!u) return;
+    // Chat completions report prompt/completion tokens; only those go into the task totals.
     const prompt = Number(u.prompt_tokens) || 0;
     const completion = Number(u.completion_tokens) || 0;
     const cached = Number(u.prompt_tokens_details?.cached_tokens) || 0;
     t.prompt += prompt;
     t.completion += completion;
     t.cached += cached;
+    // The decision model (Jev) reports input/output tokens instead.
+    role.prompt += prompt || Number(u.input_tokens) || 0;
+    role.completion += completion || Number(u.output_tokens) || 0;
+    role.cached += cached;
+    let cost = 0;
     if (typeof u.cost === "number") {
-        t.costUsd += u.cost;
+        cost = u.cost;
     } else if (prompt || completion) {
         t.estimated = true;
-        t.costUsd += ((prompt - cached) * FALLBACK_PRICE_PER_M.prompt + cached * FALLBACK_PRICE_PER_M.cached + completion * FALLBACK_PRICE_PER_M.completion) / 1e6;
+        cost = ((prompt - cached) * FALLBACK_PRICE_PER_M.prompt + cached * FALLBACK_PRICE_PER_M.cached + completion * FALLBACK_PRICE_PER_M.completion) / 1e6;
     }
+    t.costUsd += cost;
+    role.costUsd += cost;
 }
 
 async function agentTab(deps: EvalDeps, sessionId: string): Promise<Electron.WebContents | undefined> {

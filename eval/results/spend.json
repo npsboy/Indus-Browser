@@ -1,0 +1,38 @@
+{
+  "limitUsd": 5,
+  "totalUsd": 0.485778,
+  "runs": [
+    {
+      "file": "2026-12-24T15-36-36_debug1.json",
+      "label": "debug1",
+      "date": "2026-12-24T15:37:09.051Z",
+      "tasks": 1,
+      "costUsd": 0.013153,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-24T15-37-38_debug2.json",
+      "label": "debug2",
+      "date": "2026-12-24T15:41:37.209Z",
+      "tasks": 2,
+      "costUsd": 0.08754,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-24T15-43-16_baseline.json",
+      "label": "baseline",
+      "date": "2026-12-24T16:06:05.190Z",
+      "tasks": 25,
+      "costUsd": 0.377497,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-24T16-18-47_harness-check.json",
+      "label": "harness-check",
+      "date": "2026-12-24T16:19:15.586Z",
+      "tasks": 1,
+      "costUsd": 0.007588,
+      "estimated": false
+    }
+  ]
+}
