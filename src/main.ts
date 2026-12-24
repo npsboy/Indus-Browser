@@ -7,7 +7,7 @@ import { buildSessionInstruction, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
-import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
 import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
 
 const APP_URL = "http://localhost:5173";
@@ -637,6 +637,9 @@ ipcMain.handle('settings:update', (_event, patch: unknown) => {
     broadcastSettings();
     return next;
 });
+
+// Set when INDUS_APPROVAL_MODE overrides the Approval mode setting for this launch (the UI says so).
+ipcMain.handle('approval-mode:env-override', () => approvalModeEnvOverride());
 
 // "Hide my location" (incognito only; see locationMask.ts).
 ipcMain.handle('location-mask:get', () => getLocationMask());

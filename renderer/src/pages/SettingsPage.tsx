@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import "./CookiesPage.css";
 import "./SettingsPage.css";
 import { SEARCH_ENGINES } from "../lib/url";
+import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "../lib/approvalMode";
 
 type SettingsPageProps = {
   settings: BrowserSettings | null;
@@ -118,6 +119,12 @@ function DomainList({ domains, onChange, placeholder, empty }: { domains: string
 }
 
 export default function SettingsPage({ settings, onClose }: SettingsPageProps) {
+  // INDUS_APPROVAL_MODE, when set, overrides the Approval mode setting for this launch.
+  const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
+  useEffect(() => {
+    window.api?.getApprovalModeOverride().then(setApprovalOverride).catch(() => {});
+  }, []);
+
   return (
     <div className="cookies-page">
       <div className="cookies-inner">
@@ -139,6 +146,34 @@ export default function SettingsPage({ settings, onClose }: SettingsPageProps) {
           <div className="cookies-empty">Loading…</div>
         ) : (
           <>
+            <Section title="Agent" subtitle="How the agent and the chat ask before acting for you.">
+              <Row
+                label="Approval mode"
+                detail={approvalOverride
+                  ? `Set to ${APPROVAL_MODE_INFO[approvalOverride].label} by INDUS_APPROVAL_MODE for this launch. ${APPROVAL_MODE_INFO[approvalOverride].detail}`
+                  : APPROVAL_MODE_INFO[settings.approvalMode].detail}
+              >
+                <select
+                  className="settings-select"
+                  value={approvalOverride ?? settings.approvalMode}
+                  disabled={!!approvalOverride}
+                  onChange={(e) => save({ approvalMode: e.target.value as ApprovalMode })}
+                >
+                  {APPROVAL_MODE_ORDER.map((mode) => (
+                    <option key={mode} value={mode}>{APPROVAL_MODE_INFO[mode].label}</option>
+                  ))}
+                </select>
+              </Row>
+              <div className="settings-row block">
+                <ul className="settings-approval-levels">
+                  {APPROVAL_MODE_ORDER.map((mode) => (
+                    <li key={mode}><strong>{APPROVAL_MODE_INFO[mode].label}:</strong> {APPROVAL_MODE_INFO[mode].detail}</li>
+                  ))}
+                </ul>
+                <p className="settings-approval-note">{APPROVAL_MODE_ALWAYS_ON}</p>
+              </div>
+            </Section>
+
             <Section title="Shields" subtitle="Privacy protections on by default. Turn any of them off, or turn Shields off for one site from the address bar.">
               {SHIELD_OPTIONS.map((option) => (
                 <Row key={option.key} label={option.label} detail={option.detail}>

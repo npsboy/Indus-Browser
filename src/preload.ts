@@ -246,6 +246,10 @@ function chatStreamRequest(payload: any, onChunk: (delta: string) => void): Prom
     });
 }
 
+function getApprovalModeOverride(): Promise<'strict' | 'balanced' | 'autonomous' | null> {
+    return ipcRenderer.invoke('approval-mode:env-override');
+}
+
 function searchRouteRequest(text: string): Promise<any> {
     return ipcRenderer.invoke('search-route-request', text);
 }
@@ -352,6 +356,7 @@ contextBridge.exposeInMainWorld('api', {
     onOpenUrlInNewTab,
     chatRequest,
     chatStreamRequest,
+    getApprovalModeOverride,
     searchRouteRequest,
     classifyChatInput,
     generateSessionTitle

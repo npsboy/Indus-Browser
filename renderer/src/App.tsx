@@ -20,6 +20,7 @@ import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
 import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
+import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "./lib/approvalMode";
 
 const NEW_TAB_URL = "indus://newtab";
 const HISTORY_URL = "indus://history";
@@ -1214,6 +1215,13 @@ function App() {
       });
     }
   }
+
+  // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
+  const [showApprovalMenu, setShowApprovalMenu] = useState(false);
+  const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
+  useEffect(() => {
+    window.api?.getApprovalModeOverride().then(setApprovalOverride).catch(() => {});
+  }, []);
 
   // The wait between steps the planner set for each running agent, and when its current wait ends.
   const [stepDelays, setStepDelays] = useState<Record<string, { ms: number; reason?: string; isDefault?: boolean; waitUntil?: number }>>({});
@@ -3988,6 +3996,53 @@ function App() {
                     </div>
                   )}
                 </div>
+
+                {(() => {
+                  const approvalMode = approvalOverride ?? settings?.approvalMode ?? 'balanced';
+                  return (
+                    <div className="approval-mode-anchor">
+                      <button
+                        type="button"
+                        className="assistant-mode-button approval-mode-button"
+                        title={approvalOverride
+                          ? `Approval mode: ${APPROVAL_MODE_INFO[approvalMode].label} (set by INDUS_APPROVAL_MODE for this launch)`
+                          : `Approval mode: ${APPROVAL_MODE_INFO[approvalMode].label}. ${APPROVAL_MODE_INFO[approvalMode].detail}`}
+                        disabled={!!approvalOverride}
+                        onClick={() => setShowApprovalMenu(open => !open)}
+                      >
+                        <span className="material-symbols-outlined">verified_user</span>
+                        {APPROVAL_MODE_INFO[approvalMode].label}
+                        <span className="dropdown-icon" aria-hidden="true">
+                          <svg width="10" height="6" viewBox="0 0 10 6" fill="none">
+                            <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </span>
+                      </button>
+                      {showApprovalMenu && (
+                        <div className="assistant-mode-menu approval-mode-menu">
+                          <div className="approval-mode-menu-title">Approval mode</div>
+                          {APPROVAL_MODE_ORDER.map(mode => (
+                            <div
+                              key={mode}
+                              className={`assistant-mode-item approval-mode-item${mode === approvalMode ? ' selected' : ''}`}
+                              onClick={() => {
+                                void window.api?.updateSettings({ approvalMode: mode });
+                                setShowApprovalMenu(false);
+                              }}
+                            >
+                              <div className="approval-mode-item-label">
+                                {APPROVAL_MODE_INFO[mode].label}
+                                {mode === approvalMode && <span className="material-symbols-outlined">check</span>}
+                              </div>
+                              <div className="approval-mode-item-detail">{APPROVAL_MODE_INFO[mode].detail}</div>
+                            </div>
+                          ))}
+                          <div className="approval-mode-menu-note">{APPROVAL_MODE_ALWAYS_ON}</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

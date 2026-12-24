@@ -153,3 +153,27 @@
   padding: 4px 0 4px 2px;
   font-size: 13px;
 }
+
+.settings-approval-levels {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #a1a1aa;
+}
+
+.settings-approval-levels li + li {
+  margin-top: 3px;
+}
+
+.settings-approval-levels strong {
+  color: #e8e5e0;
+  font-weight: 600;
+}
+
+.settings-approval-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #71717a;
+}

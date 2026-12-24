@@ -28,7 +28,11 @@ declare global {
     searchEngine: SearchEngine;
     secureDns: { mode: "off" | "automatic" | "secure"; provider: "cloudflare" | "quad9" | "google" | "mullvad" | "custom"; customUrl: string };
     proxy: { mode: "system" | "direct" | "custom"; rules: string; bypass: string };
+    approvalMode: ApprovalMode;
   };
+
+  /** How often the agent asks before acting (src/agent/safety). Masking, incognito and sensitive-site approval always apply. */
+  type ApprovalMode = "strict" | "balanced" | "autonomous";
 
   type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? (T[K] extends unknown[] ? T[K] : DeepPartial<T[K]>) : T[K] };
 
@@ -91,6 +95,7 @@ declare global {
       onOpenUrlInNewTab: (callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) => (() => void);
       chatRequest: (payload: any) => Promise<any>;
       chatStreamRequest: (payload: any, onChunk: (delta: string) => void) => Promise<any>;
+      getApprovalModeOverride: () => Promise<ApprovalMode | null>;
       searchRouteRequest: (text: string) => Promise<any>;
       classifyChatInput: (text: string) => Promise<any>;
       generateSessionTitle: (text: string) => Promise<any>;

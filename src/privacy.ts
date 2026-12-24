@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from "fs";
 import { fromElectronDetails } from "@ghostery/adblocker-electron";
 import { COSMETIC_PRELOAD, getAdblocker, initAdblock } from "./adblock";
 import { proxyOverrideFor, webRtcPolicyOverrideFor } from "./locationMask";
+import { APPROVAL_MODES, DEFAULT_APPROVAL_MODE, parseApprovalMode, type ApprovalMode } from "./agent/safety/sensitiveAction";
 
 export type SearchEngine = "google" | "duckduckgo" | "brave" | "bing" | "startpage";
 export type DnsProvider = "cloudflare" | "quad9" | "google" | "mullvad" | "custom";
@@ -27,6 +28,8 @@ export type BrowserSettings = {
     searchEngine: SearchEngine;
     secureDns: { mode: "off" | "automatic" | "secure"; provider: DnsProvider; customUrl: string };
     proxy: { mode: "system" | "direct" | "custom"; rules: string; bypass: string };
+    /** How often the agent asks before acting (PLAN.md 1.2, Terminology). Masking, incognito and sensitive-site approval always apply. */
+    approvalMode: ApprovalMode;
 };
 
 const DEFAULT_SETTINGS: BrowserSettings = {
@@ -42,6 +45,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
     searchEngine: "google",
     secureDns: { mode: "automatic", provider: "cloudflare", customUrl: "" },
     proxy: { mode: "system", rules: "", bypass: "" },
+    approvalMode: DEFAULT_APPROVAL_MODE,
 };
 
 const DNS_SERVERS: Record<Exclude<DnsProvider, "custom">, string> = {
@@ -116,6 +120,7 @@ function sanitize(input: any, base: BrowserSettings): BrowserSettings {
             rules: str(proxy.rules, base.proxy.rules),
             bypass: str(proxy.bypass, base.proxy.bypass),
         },
+        approvalMode: pick(input?.approvalMode, APPROVAL_MODES, base.approvalMode),
     };
 }
 
@@ -129,6 +134,22 @@ export function loadSettings() {
 
 export function getSettings(): BrowserSettings {
     return settings;
+}
+
+let envApprovalMode: ApprovalMode | null | undefined;
+
+/** Approval mode set by the `INDUS_APPROVAL_MODE` env variable (strict | balanced | autonomous), or null. It overrides the setting. */
+export function approvalModeEnvOverride(): ApprovalMode | null {
+    if (envApprovalMode !== undefined) return envApprovalMode;
+    const raw = process.env.INDUS_APPROVAL_MODE?.trim();
+    envApprovalMode = raw ? parseApprovalMode(raw, "" as ApprovalMode) || null : null;
+    if (raw && !envApprovalMode) console.warn(`[Settings] Ignoring INDUS_APPROVAL_MODE=${JSON.stringify(raw)}: expected strict, balanced or autonomous.`);
+    return envApprovalMode;
+}
+
+/** The Approval mode in effect: the env override when set, else the user's setting. */
+export function getApprovalMode(): ApprovalMode {
+    return approvalModeEnvOverride() ?? settings.approvalMode;
 }
 
 export function updateSettings(patch: unknown): BrowserSettings {

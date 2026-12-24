@@ -2782,3 +2782,66 @@
 .incognito-badge .material-symbols-outlined {
   font-size: 18px;
 }
+
+/* Approval mode quick switch (sidebar footer). */
+.approval-mode-anchor {
+  position: relative;
+  margin-left: auto;
+}
+
+.approval-mode-button .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.approval-mode-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.approval-mode-menu {
+  left: auto;
+  right: 0;
+  width: 260px;
+  font-weight: 400;
+}
+
+.approval-mode-menu-title {
+  padding: 4px 12px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #71717a;
+}
+
+.approval-mode-item.selected {
+  background: #202024;
+}
+
+.approval-mode-item-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.approval-mode-item-label .material-symbols-outlined {
+  font-size: 14px;
+  color: var(--accent);
+}
+
+.approval-mode-item-detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #a1a1aa;
+}
+
+.approval-mode-menu-note {
+  margin-top: 4px;
+  padding: 8px 12px 4px;
+  border-top: 1px solid #27272a;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #71717a;
+}
