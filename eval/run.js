@@ -24,7 +24,8 @@ const USER_DATA = path.join(__dirname, ".userdata");
 const RENDERER_URL = "http://localhost:5173";
 
 /** Total budget for ALL benchmark runs of the project (OpenRouter is prepaid, < $10 left). */
-const LEDGER_LIMIT_USD = 5;
+// The account had ~$2.50 left on 2026-12-24; the user allowed ~$1.00 more for benchmarks after the Phase 2 run (ledger then ~$0.90).
+const LEDGER_LIMIT_USD = 1.9;
 
 // ---- args ------------------------------------------------------------------
 function parseArgs(argv) {
