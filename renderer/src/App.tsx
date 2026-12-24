@@ -1225,6 +1225,8 @@ function App() {
   // Other conversations whose agent is waiting for you (announced at the top of the sidebar).
   const approvalsElsewhere = Object.keys(pendingApprovals).filter(id => id !== currentSessionId && pendingApprovals[id].length > 0);
   const anyApprovalPending = Object.values(pendingApprovals).some(list => list.length > 0);
+  // The chat's read_page tool asking to share the open page (PLAN.md 1.5).
+  const [chatApproval, setChatApproval] = useState<{ requestId: string; request: ActionApprovalRequest } | null>(null);
   // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
   const [showApprovalMenu, setShowApprovalMenu] = useState(false);
   const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
@@ -1465,24 +1467,15 @@ function App() {
     }
   };
 
-  async function getActivePageContextMessage(): Promise<{ role: 'system'; content: string } | null> {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    if (!activeTab || isInternalUrl(activeTab.url)) return null;
-
-    const webview = getActiveWebview();
-    if (!webview) return null;
-
-    try {
-      const text: string = await webview.executeJavaScript("document.body ? document.body.innerText : ''");
-      if (!text) return null;
-      const truncated = text.slice(0, 6000);
-      return {
-        role: 'system',
-        content: `The user is currently viewing "${activeTab.title || activeTab.url}" (${activeTab.url}). Page content:\n${truncated}`,
-      };
-    } catch {
-      return null;
-    }
+  /**
+   * The tab you're looking at, sent with each chat message. The chat model reads it only
+   * through its read_page tool, which asks first when the Approval mode or the page needs it.
+   */
+  function activeTabForChat(): { url: string; title?: string; webContentsId?: number } | undefined {
+    const tab = tabsRef.current.find(t => t.isActive && !closingIdsRef.current.has(t.id));
+    if (!tab) return undefined;
+    const webContentsId = isInternalUrl(tab.url) ? null : getWebContentsIdForTab(tab.id);
+    return { url: tab.url, title: tab.title, ...(webContentsId != null ? { webContentsId } : {}) };
   }
 
   /**
@@ -1528,17 +1521,16 @@ function App() {
   async function requestChatReply(history: { role: 'user' | 'assistant'; content: string }[], imageUrl?: string) {
     setIsChatLoading(true);
     try {
-      const pageContext = await getActivePageContextMessage();
-      const payloadMessages = [...(pageContext ? [pageContext] : []), ...history];
-
       let accumulated = "";
       const result = await window.api?.chatStreamRequest(
-        { agentRole: "conversant", messages: payloadMessages, ...(imageUrl ? { imageUrl } : {}) },
+        { agentRole: "conversant", messages: history, activeTab: activeTabForChat(), ...(imageUrl ? { imageUrl } : {}) },
         (delta: string) => {
           accumulated += delta;
           setIsChatLoading(false);
           setChatStreamingReply(accumulated);
-        }
+        },
+        (event) => setChatApproval(event),
+        (event) => setChatApproval(prev => (prev && prev.request.id === event.id ? null : prev)),
       );
 
       if (result && !result.error) {
@@ -1553,6 +1545,7 @@ function App() {
     } catch (error) {
       setChatMessages(prev => [...prev, { role: 'warning', text: `Network error: ${String(error)}` }]);
     } finally {
+      setChatApproval(null);
       setChatStreamingReply(null);
       setIsChatLoading(false);
     }
@@ -1818,7 +1811,7 @@ function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages, currentApprovals.length]);
+  }, [chatMessages, currentApprovals.length, chatApproval]);
 
   const liveTabCount = tabs.length - closingIds.size;
 
@@ -3933,7 +3926,17 @@ function App() {
                   onShowTab={agentTabBySession[currentSessionId] ? () => showAgentTab(currentSessionId) : undefined}
                 />
               ))}
-              {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && (
+              {chatApproval && (
+                <ApprovalCard
+                  request={chatApproval.request}
+                  title="Share this page with the chat?"
+                  onDecide={decision => {
+                    window.api?.respondChatApproval(chatApproval.requestId, chatApproval.request.id, decision);
+                    setChatApproval(null);
+                  }}
+                />
+              )}
+              {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && !chatApproval && (
                 <div className="chat-message chat-message-reply">
                   <span className="chat-bubble chat-bubble-reply chat-bubble-loading">{chatLoadingText}</span>
                 </div>

@@ -10,6 +10,8 @@ import { applyEmulation, getLocationMask, manageSession, parseLocationMask, rese
 import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
 import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
 import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from "./agent/approvalTypes";
+import { assistantToolCallMessage, MAX_CHAT_TOOL_ROUNDS, readStreamDelta, runChatToolCalls, splitSseData, ToolCallAssembler } from "./chatTools";
+import { chatToolsFor, parseChatActiveTab, type ChatToolContext } from "./chatReadPage";
 
 const APP_URL = "http://localhost:5173";
 
@@ -734,57 +736,122 @@ ipcMain.handle('chat-request', async (_event, payload) => {
     }
 });
 
+// Chat Allow/Deny cards (read_page), by chat request: requestId -> card id -> answer.
+const pendingChatApprovals = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
+
+ipcMain.on('chat:approval-response', (_event, requestId: string, id: string, decision: ApprovalDecision) => {
+    pendingChatApprovals.get(requestId)?.get(id)?.(decision === "allow" ? "allow" : "deny");
+});
+
+/**
+ * Streams a chat reply. The model may call chat tools (chatReadPage.ts; a table so more
+ * can be added): their calls are assembled from the stream, run, and sent back with the
+ * results for another round, up to MAX_CHAT_TOOL_ROUNDS. Only text is streamed to the UI.
+ */
 ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const chunkChannel = `chat-stream-chunk-${requestId}`;
     const doneChannel = `chat-stream-done-${requestId}`;
     const sender = event.sender;
+    const send = (channel: string, ...args: unknown[]) => {
+        if (!sender.isDestroyed()) sender.send(channel, ...args);
+    };
+
+    const activeTab = parseChatActiveTab(payload?.activeTab);
+    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab) : [];
+    const approvals = new Map<string, (decision: ApprovalDecision) => void>();
+    pendingChatApprovals.set(requestId, approvals);
+    const denyAll = () => { for (const answer of [...approvals.values()]) answer("deny"); };
+    sender.once("destroyed", denyAll);
+    const ctx: ChatToolContext = {
+        shell: sender,
+        activeTab,
+        incognito: !!configFor(sender)?.incognito,
+        mode: getApprovalMode(),
+        requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
+            if (sender.isDestroyed()) return resolve("deny");
+            approvals.set(request.id, (decision) => {
+                if (!approvals.delete(request.id)) return;
+                send("chat:approval-cleared", requestId, request.id);
+                resolve(decision);
+            });
+            send("chat:approval-request", requestId, request);
+        }),
+    };
+
+    const base = chatPayload(payload, true);
+    // Assistant tool-call messages and tool results from earlier rounds.
+    const followUps: unknown[] = [];
+    let sentText = false;
 
     try {
-        const response = await postLlm(payload?.agentRole, chatPayload(payload, true));
+        for (let round = 0; ; round++) {
+            const canCall = tools.length > 0 && round < MAX_CHAT_TOOL_ROUNDS;
+            const body: Record<string, unknown> = { ...base, messages: [...base.messages, ...followUps] };
+            if (tools.length) {
+                // Kept on the last round (earlier tool calls need their definitions), but no more calls.
+                body.tools = tools.map((t) => t.definition);
+                if (!canCall) body.tool_choice = "none";
+            }
+            const response = await postLlm(payload?.agentRole, body);
 
-        if (!response.ok) {
-            sender.send(doneChannel, { error: true, status: response.status, text: await response.text() });
-            return;
-        }
+            if (!response.ok) {
+                send(doneChannel, { error: true, status: response.status, text: await response.text() });
+                return;
+            }
 
-        // Fall back to plain JSON if the response isn't actually a stream.
-        const contentType = response.headers.get("content-type") || "";
-        if (!response.body || !contentType.includes("text/event-stream")) {
-            sender.send(doneChannel, { error: false, data: { reply: readCompletion(await response.json()).reply } });
-            return;
-        }
+            let text = "";
+            const assembler = new ToolCallAssembler();
+            // Text of an earlier round is already on screen; keep the next round's text apart from it.
+            const emit = (delta: string) => {
+                if (!text && sentText) send(chunkChannel, "\n\n");
+                text += delta;
+                sentText = true;
+                send(chunkChannel, delta);
+            };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-
-            for (const line of lines) {
-                if (!line.startsWith("data: ")) continue;
-                const dataStr = line.slice(6).trim();
-                if (dataStr === "[DONE]") continue;
-                try {
-                    const parsed = JSON.parse(dataStr);
-                    const delta = parsed.choices?.[0]?.delta?.content;
-                    if (typeof delta === "string" && delta) {
-                        sender.send(chunkChannel, delta);
+            const contentType = response.headers.get("content-type") || "";
+            if (!response.body || !contentType.includes("text/event-stream")) {
+                // Not a stream after all: one JSON completion.
+                const message = (await response.json())?.choices?.[0]?.message;
+                if (typeof message?.content === "string" && message.content) emit(message.content);
+                assembler.push(message?.tool_calls);
+            } else {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+                let streamError = "";
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    const parts = splitSseData(buffer + decoder.decode(value, { stream: true }));
+                    buffer = parts.rest;
+                    for (const data of parts.data) {
+                        const delta = readStreamDelta(data);
+                        if (!delta) continue;
+                        if (delta.content) emit(delta.content);
+                        assembler.push(delta.toolCalls);
+                        if (delta.error) streamError = delta.error;
                     }
-                } catch {
-                    // ignore malformed SSE payloads
+                }
+                if (streamError && !assembler.size && !text) {
+                    send(doneChannel, { error: true, status: 0, text: streamError });
+                    return;
                 }
             }
+
+            const calls = assembler.result();
+            if (!calls.length || !canCall) break;
+            followUps.push(assistantToolCallMessage(text, calls), ...(await runChatToolCalls(calls, tools, ctx)));
+            if (sender.isDestroyed()) return;
         }
 
-        sender.send(doneChannel, { error: false });
+        send(doneChannel, { error: false });
     } catch (error: any) {
-        sender.send(doneChannel, { error: true, status: 0, text: error.message });
+        send(doneChannel, { error: true, status: 0, text: error.message });
+    } finally {
+        denyAll();
+        pendingChatApprovals.delete(requestId);
+        if (!sender.isDestroyed()) sender.removeListener("destroyed", denyAll);
     }
 });
 

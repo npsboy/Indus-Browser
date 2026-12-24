@@ -114,7 +114,13 @@ declare global {
       onAgentNotes: (callback: (_event: any, sessionId: string, notes: string) => void) => (() => void);
       onOpenUrlInNewTab: (callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) => (() => void);
       chatRequest: (payload: any) => Promise<any>;
-      chatStreamRequest: (payload: any, onChunk: (delta: string) => void) => Promise<any>;
+      chatStreamRequest: (
+        payload: any,
+        onChunk: (delta: string) => void,
+        onApproval?: (event: { requestId: string; request: ActionApprovalRequest }) => void,
+        onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+      ) => Promise<any>;
+      respondChatApproval: (requestId: string, id: string, decision: ApprovalDecision) => void;
       onAgentApprovalRequest: (callback: (sessionId: string, request: AgentApprovalRequest) => void) => (() => void);
       onAgentApprovalCleared: (callback: (sessionId: string, id: string) => void) => (() => void);
       respondAgentApproval: (sessionId: string, id: string, decision: ApprovalDecision) => void;
