@@ -6,5 +6,6 @@
     "strict": true,
     "noEmitOnError": true
   },
-  "include": ["src/agent/safety"]
+  "include": ["src/agent/safety"],
+  "exclude": []
 }
