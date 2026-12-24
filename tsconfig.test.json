@@ -6,6 +6,6 @@
     "strict": true,
     "noEmitOnError": true
   },
-  "include": ["src/agent/safety", "src/chatTools.ts", "src/__tests__"],
+  "include": ["src/agent/safety", "src/agent/__tests__", "src/chatTools.ts", "src/__tests__"],
   "exclude": []
 }
