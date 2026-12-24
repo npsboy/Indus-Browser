@@ -221,6 +221,7 @@ async function main() {
 
     try {
         server = await startServer(args.port);
+        console.log(`Live view: ${server.siteA}/_live  (open it in any browser)`);
         console.log(`Test sites on ${server.siteA} and ${server.siteB}`);
 
         if (!(await isUp(RENDERER_URL))) {
