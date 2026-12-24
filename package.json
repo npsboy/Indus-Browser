@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "tsc -p tsconfig.test.json && node --test \"dist-test/**/*.test.js\" && electron dist-test/agent/safety/__tests__/electron/pageScan.electron.js",
     "build": "node scripts/build.js",
     "start": "npm run build && electron dist/main.js"
   },

@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist-test",
+    "rootDir": "src",
+    "strict": true,
+    "noEmitOnError": true
+  },
+  "include": ["src/agent/safety"]
+}
