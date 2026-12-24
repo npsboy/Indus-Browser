@@ -10,8 +10,9 @@ import {
 } from "./elementLabeler";
 import {
     GRID_MODE_REGISTRY, LABEL_MODE_REGISTRY,
-    type ActionCommand, type MetaCommand, type ReadNotesCommand, type WriteNotesCommand,
+    type ActionCommand, type CallOutcome, type MetaCommand, type ReadNotesCommand, type WriteNotesCommand,
 } from "./tools";
+import { classifyCall, detectPageChange, isFailureResult, runBatch, type CallOutcome as BatchCallOutcome, type PageState } from "./batch";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
@@ -23,7 +24,7 @@ import {
     AgentTabClosedError, getAgentSurface as readAgentSurface, getAgentSurfaceInfo as readAgentSurfaceInfo, runInMainFrame,
     type ActiveSurface, type AgentTabBridge, type AgentTabInfo,
 } from "./surface";
-import { armPageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUIET_MS } from "./pageActivity";
+import { armPageActivity, pageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUIET_MS } from "./pageActivity";
 import { scrollPollState } from "./settle";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -810,7 +811,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     async function GetAction(userPrompt:string, imageurl:string, currentUrl?: string, openTabs?: AgentTabInfo[], elements?: LabeledElement[], scrollPosition?: ScrollPosition, overallRequest?: string, screenNote?: string, domText?: string){
         throwIfStopped();
-        const formatActions = (from: number, to: number) => past_actions.slice(from, to).map((a, i) => `${from + i + 1}. ${JSON.stringify(a)}`).join("\n");
+        const formatActions = (from: number, to: number) => past_actions.slice(from, to).map(({ callId: _callId, ...a }, i) => `${from + i + 1}. ${JSON.stringify(a)}`).join("\n");
         const firstShownAction = Math.max(0, past_actions.length - MAX_PAST_ACTIONS_SHOWN);
         const firstRecentAction = Math.max(0, past_actions.length - RECENT_ACTIONS_ALWAYS_SHOWN);
         // Context blocks, sent whenever present.
@@ -859,6 +860,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
                 // write even the user-facing final_answer text as JSON.)
                 tool_choice: "required",
+                // Several calls in one reply run as a batch (PLAN.md 2.5, batch.ts).
+                parallel_tool_calls: true,
             }, pendingFetchAbortController.signal);
         } catch (error) {
             if (error instanceof Error && error.name === "AbortError") {
@@ -1280,7 +1283,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string };
+    /** One entry per tool call (PLAN.md 2.5), in order. `callId` matches the model's tool call; it isn't shown to the model. */
+    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string; callId?: string };
 
     /** Strips per-render state (checked/expanded/value/selected text/...) from an element's
      * description so the same physical element still matches itself across renders even as
@@ -1347,6 +1351,190 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             }
         }
         return repeatCount;
+    }
+
+    // ---- One model turn's tool calls (PLAN.md 2.5): run as a batch under batch.ts's rules ----
+
+    /** One tool call of a turn, read against the turn's observation. `id` is the model's call id. */
+    type TurnCall = { id: string; parsed: CallOutcome };
+
+    const turnCallToolName = (c: TurnCall): string | undefined => c.parsed.status === "mistake" ? c.parsed.toolName : c.parsed.tool.name;
+
+    /** Where the agent is and how much its page has changed so far; read before and after each call. */
+    async function readPageState(): Promise<PageState> {
+        const surface = await getAgentSurface();
+        const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
+        const own = openTabs.find(t => t.isAgentTab);
+        const wc = surface?.kind === "webview" && !surface.wc.isDestroyed() ? surface.wc : null;
+        const activity = wc ? pageActivity(wc) : { mutationCount: 0, navigations: 0 };
+        return {
+            tabId: own?.id ?? null,
+            wcId: wc?.id ?? null,
+            url: wc ? wc.getURL() : own?.url ?? null,
+            mutationCount: activity.mutationCount,
+            navigations: activity.navigations,
+        };
+    }
+
+    /** The past-actions entry of a call that wasn't run. */
+    function notRunAction(c: TurnCall, reason: string): PastAction {
+        const p = c.parsed;
+        if (p.status === "mistake") return { tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: reason };
+        const { note: _note, ...parameters } = p.args;
+        const explanation = typeof p.args.explanation === "string" && p.args.explanation ? p.args.explanation : "No explanation provided.";
+        return { tool: p.tool.name, parameters, explanation, result: reason };
+    }
+
+    /**
+     * Runs one call of a batch (never an end call: the loop honours those). `record` gets the
+     * call's past-actions entry; `isPageAction` marks page actions that ran (for the loop check).
+     */
+    async function runTurnCall(c: TurnCall, record: (action: PastAction, isPageAction: boolean) => void): Promise<BatchCallOutcome> {
+        const p = c.parsed;
+        if (p.status === "mistake") {
+            record({ tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: p.message }, false);
+            return { result: p.message, failed: true, pageChange: null };
+        }
+        const toolName = p.tool.name;
+        const givenExplanation = typeof p.args.explanation === "string" ? p.args.explanation : "";
+
+        // An inline `note` on an action goes straight into the notepad, so the agent can
+        // record what it saw on this screen without spending a call on write_notes.
+        // It's left out of past actions since the notepad already shows it.
+        const { note: rawNote, ...actionArgs } = p.args;
+        const inlineNote = typeof rawNote === "string" ? rawNote.trim() : "";
+        let noteFailure: string | undefined;
+        if (inlineNote && toolName !== "write_notes" && toolName !== "read_notes") {
+            const noteResult = applyNotesCommand({ type: "agent:write_notes", text: inlineNote, mode: "append" });
+            if (noteResult.startsWith("failed")) noteFailure = `note not saved: ${noteResult}`;
+        }
+        const withNoteFailure = (result: string | undefined) => [result, noteFailure].filter(Boolean).join("; ");
+
+        if (p.status === "failed") {
+            // A well-formed call that can't be carried out (its label isn't on screen): fed back
+            // as its result; not counted as a mistake, but it stops the batch.
+            console.warn(`[Agent] ${p.message}`);
+            const result = withNoteFailure(p.message);
+            record({ tool: toolName, parameters: actionArgs, explanation: givenExplanation || "No explanation provided.", result }, false);
+            return { result, failed: true, pageChange: null };
+        }
+        const { call } = p;
+        if (call.kind === "end") throw new Error("unreachable: end calls are honoured by the loop, not run in the batch");
+
+        if (call.kind === "meta") {
+            // Meta tools (notepad, read_page, how the next step sees the page, takeover) don't act
+            // on the page, so they skip the approval gate and the settle wait.
+            const outcome = await runMetaCommand(call.command);
+            console.log(`[Agent] ${toolName}: ${outcome.result}`);
+            const explanation = givenExplanation || outcome.explanation;
+            const result = withNoteFailure(outcome.result);
+            record({ tool: toolName, parameters: outcome.parameters, explanation, result }, false);
+            if (outcome.announce) emit("agent:action", explanation);
+            const failed = isFailureResult(outcome.result);
+            // The user had the page to themselves: whatever comes next was planned for the old page.
+            const pageChange = call.command.type === "agent:request_takeover" && !failed ? "the user had control of the page" : null;
+            return { result, failed, pageChange };
+        }
+        return runActionCall(call.command, toolName, actionArgs, givenExplanation || "No explanation provided.", noteFailure, record);
+    }
+
+    /** Runs one page action (approval gate inside the executor), lets the page settle and measures whether it changed. */
+    async function runActionCall(
+        cmd: ActionCommand, toolName: string, actionArgs: Record<string, unknown>, explanation: string,
+        noteFailure: string | undefined, record: (action: PastAction, isPageAction: boolean) => void,
+    ): Promise<BatchCallOutcome> {
+        throwIfStopped();
+        console.log("Executing command:", cmd);
+        const activeSurface = await getAgentSurface();
+        const webview = activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed() ? activeSurface.wc : null;
+        // Watch the page for changes from before the action, so ones that happen instantly are
+        // seen by the settle wait below and by the page-change check (pageActivity.ts).
+        if (webview) armPageActivity(webview);
+        const before = await readPageState();
+        const scrollBefore = webview && (cmd.type === "agent:scroll" || cmd.type === "agent:keypress") ? await getScrollPosition(webview) : undefined;
+        // fill / select_option report what the field now holds, so the agent can check without a screenshot.
+        const executed = await executor.execute(cmd);
+        let actionResult = executed.result;
+        const actionEndedAt = Date.now();
+        throwIfStopped();
+
+        // After a click, capture what element is now focused so the LLM
+        // can confirm the click landed on a search/input box and won't re-click it.
+        // Not when the approval gate held the action back: its result says why.
+        if (!executed.ran) {
+            // Nothing happened on the page.
+        } else if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
+            // Report where the scroll ended up (keys like PageDown/Space/End scroll too),
+            // so the agent knows what it has already looked at.
+            const surface = await getAgentSurface();
+            const scrollAfter = surface?.kind === "webview" ? await waitForScrollToStop(surface.wc, scrollBefore) : undefined;
+            if (scrollAfter && (cmd.type === "agent:scroll" || Math.abs(scrollAfter.y - scrollBefore.y) >= 2)) {
+                actionResult = describeScrollChange(scrollBefore, scrollAfter, cmd.type === "agent:scroll" && !!cmd.element);
+            }
+        } else if (cmd.type === "agent:click") {
+            // A click that opened a new tab moves the agent into it (the UI does that).
+            const newTab = trackOwnTab(await tabs.listTabs().catch(() => [] as AgentTabInfo[]));
+            if (newTab) {
+                console.log(`[Agent] Click opened a new tab; continuing there: ${newTab.url}`);
+                // The new tab's webview takes a moment to attach before it can load.
+                let surface: ActiveSurface | null = null;
+                for (let i = 0; i < 10 && !surface; i++) {
+                    surface = await getAgentSurface();
+                    if (!surface) await sleepInterruptible(200, 50);
+                }
+                if (surface) await waitForPageLoad(surface.wc, PAGE_LOAD_TIMEOUT_MS);
+                actionResult = `opened a new tab (${newTab.url}); you are now working in that tab, and your previous tab is still open`;
+            }
+            // If the click started a navigation, let it finish — but not for longer than
+            // PAGE_LOAD_TIMEOUT_MS, since ad-heavy pages may never stop loading.
+            const clickedSurface = newTab ? null : await getAgentSurface();
+            if (clickedSurface) await waitForPageLoad(clickedSurface.wc, PAGE_LOAD_TIMEOUT_MS);
+            // Re-read the surface: the navigation may have swapped the main frame.
+            const webviewInfo = newTab ? null : await getAgentSurface();
+            if (webviewInfo) {
+                // Frame-level call: WebContents.executeJavaScript would wait for the load to finish.
+                actionResult = await runInMainFrame<string>(webviewInfo.wc, `
+                    (() => {
+                        const el = document.activeElement;
+                        if (!el || el === document.body || el === document.documentElement) return "focused: nothing";
+                        const tag = el.tagName.toLowerCase();
+                        const type = el.getAttribute('type') || '';
+                        const placeholder = el.getAttribute('placeholder') || '';
+                        const role = el.getAttribute('role') || '';
+                        const id = el.id ? '#' + el.id : '';
+                        const name = el.getAttribute('name') || '';
+                        const parts = [tag];
+                        if (type) parts.push('[type=' + type + ']');
+                        if (id) parts.push(id);
+                        if (name) parts.push('[name=' + name + ']');
+                        if (role) parts.push('[role=' + role + ']');
+                        if (placeholder) parts.push('placeholder="' + placeholder + '"');
+                        return 'focused: ' + parts.join('');
+                    })()
+                `, 2000);
+            }
+        }
+
+        const element = "element" in cmd ? cmd.element : undefined;
+        const resultText = [actionResult, noteFailure].filter(Boolean).join("; ");
+        record({
+            tool: toolName,
+            parameters: element ? { ...actionArgs, element } : actionArgs,
+            explanation,
+            ...(resultText ? { result: resultText } : {}),
+        }, executed.ran);
+        if (!executed.ran) {
+            // Held back by the approval gate, or denied by the user: nothing happened on the page.
+            return { result: actionResult ?? "not run", failed: true, pageChange: null };
+        }
+        emit("agent:action", explanation);
+
+        // Let the page settle before the next call (or the next observation), then see whether
+        // it changed enough that the rest of the batch was planned against a stale page.
+        await waitForPageToSettle(actionEndedAt);
+        const pageChange = detectPageChange(before, await readPageState());
+        if (pageChange) console.log(`[Agent] ${toolName}: ${pageChange}`);
+        return { result: resultText || "done", failed: isFailureResult(actionResult), pageChange };
     }
 
     async function runAgentWithInstruction(instruction: string, resumeState: AgentRunResumeState = {}): Promise<string> {
@@ -1480,8 +1668,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             : undefined;
                         const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
                         trackOwnTab(openTabs);
-                        const scrollBefore = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
-                        const response = await GetAction(promptToUse, screenshot, currentUrl, openTabs, TARGETING_MODE === "labels" ? elements : undefined, scrollBefore, promptToUse !== instruction ? instruction : undefined, screenNote, domText);
+                        const scrollPosition = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
+                        // Watch the page from the observation on, so the batch's page-change check
+                        // (batch.ts) compares against a page whose backlog of changes was already counted.
+                        if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
+                        const response = await GetAction(promptToUse, screenshot, currentUrl, openTabs, TARGETING_MODE === "labels" ? elements : undefined, scrollPosition, promptToUse !== instruction ? instruction : undefined, screenNote, domText);
                         showFullNotesNextCall = false;
                         pageTextNextCall = "";
                         screenshotNextCall = false;
@@ -1490,54 +1681,59 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             throw new Error("Agent action endpoint returned no response.");
                         }
 
-                        const tool = response.tool;
-                        console.log("Agent selected tool:", tool);
+                        // All of the reply's tool calls, in order (PLAN.md 2.5), each read against
+                        // this turn's observation. No call at all is a model mistake like a bad one.
+                        const ctx = { elements, winW, winH, ssW, ssH };
+                        const turnCalls: TurnCall[] = response.toolCalls.length > 0
+                            ? response.toolCalls.map(raw => ({ id: raw.id, parsed: TOOL_REGISTRY.parseCall(raw, response.reply, ctx) }))
+                            : [{ id: "call_0", parsed: TOOL_REGISTRY.parseCall(null, response.reply, ctx) }];
+                        console.log(`Agent selected ${turnCalls.length === 1 ? "tool" : `${turnCalls.length} tools`}:`, response.toolCalls.map(c => `${c.name} ${c.arguments}`).join(" | ") || "(none)");
 
                         // Model mistakes (no tool call, malformed or invalid arguments, unknown tool, bad
-                        // coordinates) are fed back as the step's result so it can correct itself
-                        // (PLAN.md 2.7, 3.3). Only a run of them in a row ends the run.
-                        const parsed = TOOL_REGISTRY.parseCall(tool, response.reply, { elements, winW, winH, ssW, ssH });
-                        if (parsed.status === "mistake") {
+                        // coordinates) are fed back as results so it can correct itself (PLAN.md 2.7, 3.3).
+                        // Only a run of turns that start with one ends the run.
+                        const first = turnCalls[0].parsed;
+                        if (first.status === "mistake") {
                             consecutiveMistakes++;
-                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${parsed.message}`);
+                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${first.message}`);
                             if (consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
-                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${parsed.message})`);
+                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${first.message})`);
                             }
-                            past_actions.push({ tool: parsed.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: parsed.message });
-                            continue;
-                        }
-                        consecutiveMistakes = 0;
-                        const toolName = parsed.tool.name;
-                        const tool_arguments = parsed.args;
-                        const givenExplanation = typeof tool_arguments.explanation === "string" ? tool_arguments.explanation : "";
-
-                        // An inline `note` on an action goes straight into the notepad, so the agent can
-                        // record what it saw on this screen without spending a step on write_notes.
-                        // It's left out of past actions since the notepad already shows it.
-                        const { note: rawNote, ...actionArgs } = tool_arguments;
-                        const inlineNote = typeof rawNote === "string" ? rawNote.trim() : "";
-                        let noteFailure: string | undefined;
-                        if (inlineNote && toolName !== "write_notes" && toolName !== "read_notes") {
-                            const noteResult = applyNotesCommand({ type: "agent:write_notes", text: inlineNote, mode: "append" });
-                            if (noteResult.startsWith("failed")) noteFailure = `note not saved: ${noteResult}`;
+                        } else {
+                            consecutiveMistakes = 0;
                         }
 
-                        if (parsed.status === "failed") {
-                            // A well-formed call that can't be carried out (its label isn't on screen):
-                            // fed back as the step's result; not counted as a mistake.
-                            console.warn(`[Agent] ${parsed.message}`);
-                            past_actions.push({
-                                tool: toolName,
-                                parameters: actionArgs,
-                                explanation: givenExplanation || "No explanation provided.",
-                                result: noteFailure ? `${parsed.message}; ${noteFailure}` : parsed.message,
-                            });
-                            continue;
+                        // Run the calls under the batch rules (batch.ts): stop after a failure or a page
+                        // change; every action passes the approval gate on its own (executor).
+                        const recorded = new Map<number, PastAction>();
+                        let lastPageAction: PastAction | undefined;
+                        const batch = await runBatch(turnCalls, {
+                            classify: c => classifyCall(turnCallToolName(c)),
+                            name: c => turnCallToolName(c) ?? "an invalid call",
+                            run: (c, index) => runTurnCall(c, (action, isPageAction) => {
+                                recorded.set(index, action);
+                                if (isPageAction) lastPageAction = action;
+                            }),
+                        });
+                        throwIfStopped();
+                        if (batch.failed || batch.pageChange) {
+                            const skipped = batch.entries.filter(e => e.status === "not_run").length;
+                            if (skipped > 0) console.log(`[Agent] Batch stopped (${batch.pageChange ?? "a call failed"}); ${skipped} call(s) not run.`);
                         }
-                        const { call } = parsed;
+                        // One past-actions entry per call, in order: what ran with its result, and what
+                        // wasn't run with the reason, so the model sees what happened. The call id is kept
+                        // for the native transcript (PLAN.md 2.1).
+                        for (const entry of batch.entries) {
+                            if (entry.status === "end") continue;
+                            const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
+                            action.callId = entry.call.id; // The same object: the loop check looks for it by identity.
+                            past_actions.push(action);
+                        }
 
-                        if (call.kind === "end") {
-                            const cmd = call.command;
+                        if (batch.end) {
+                            const endCall = batch.end.call.parsed;
+                            if (endCall.status !== "ok" || endCall.call.kind !== "end") throw new Error("unreachable: the batch's end call is a valid end tool");
+                            const cmd = endCall.call.command;
                             if (cmd.type === "agent:final_answer") {
                                 console.log("Agent final answer:", cmd.text);
                                 const answer = humanizeFinalAnswer(cmd.text || "");
@@ -1557,6 +1753,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                                             parameters: {},
                                             explanation: "Tried to finish.",
                                             result: `rejected: the request isn't fully done. Still to do: ${remaining}. Continue with that, then give the final answer.`,
+                                            callId: batch.end.call.id,
                                         });
                                         emit("agent:action", `Not finished yet — still to do: ${remaining}`);
                                         // The rest may belong to the whole request rather than this step.
@@ -1589,106 +1786,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             return finalAnswer;
                         }
 
-                        if (call.kind === "meta") {
-                            // Meta tools (notepad, read_page, how the next step sees the page, takeover)
-                            // don't act on the page, so they skip the approval gate, the repetition
-                            // check and the settle wait.
-                            const outcome = await runMetaCommand(call.command);
-                            console.log(`[Agent] ${toolName}: ${outcome.result}`);
-                            const metaExplanation = givenExplanation || outcome.explanation;
-                            past_actions.push({
-                                tool: toolName,
-                                parameters: outcome.parameters,
-                                explanation: metaExplanation,
-                                result: noteFailure ? `${outcome.result}; ${noteFailure}` : outcome.result,
-                            });
-                            if (outcome.announce) emit("agent:action", metaExplanation);
-                            continue;
-                        }
-                        const cmd: ActionCommand = call.command;
-
-                        throwIfStopped();
-
-                        console.log("Executing command:", cmd);
-                        // Watch the page for changes from before the action, so ones that happen
-                        // instantly are seen by the settle wait below (pageActivity.ts).
-                        if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
-                        // fill / select_option report what the field now holds, so the agent can check without a screenshot.
-                        const executed = await executor.execute(cmd);
-                        let actionResult = executed.result;
-                        const actionEndedAt = Date.now();
-                        throwIfStopped();
-
-                        // After a click, capture what element is now focused so the LLM
-                        // can confirm the click landed on a search/input box and won't re-click it.
-                        // Not when the approval gate held the action back: its result says why.
-                        if (!executed.ran) {
-                            // Nothing happened on the page.
-                        } else if ((cmd.type === "agent:scroll" || cmd.type === "agent:keypress") && scrollBefore) {
-                            // Report where the scroll ended up (keys like PageDown/Space/End scroll too),
-                            // so the agent knows what it has already looked at.
-                            const surface = await getAgentSurface();
-                            const scrollAfter = surface?.kind === "webview" ? await waitForScrollToStop(surface.wc, scrollBefore) : undefined;
-                            if (scrollAfter && (cmd.type === "agent:scroll" || Math.abs(scrollAfter.y - scrollBefore.y) >= 2)) {
-                                actionResult = describeScrollChange(scrollBefore, scrollAfter, cmd.type === "agent:scroll" && !!cmd.element);
-                            }
-                        } else if (cmd.type === "agent:click") {
-                            // A click that opened a new tab moves the agent into it (the UI does that).
-                            const newTab = trackOwnTab(await tabs.listTabs().catch(() => [] as AgentTabInfo[]));
-                            if (newTab) {
-                                console.log(`[Agent] Click opened a new tab; continuing there: ${newTab.url}`);
-                                // The new tab's webview takes a moment to attach before it can load.
-                                let surface: ActiveSurface | null = null;
-                                for (let i = 0; i < 10 && !surface; i++) {
-                                    surface = await getAgentSurface();
-                                    if (!surface) await sleepInterruptible(200, 50);
-                                }
-                                if (surface) await waitForPageLoad(surface.wc, PAGE_LOAD_TIMEOUT_MS);
-                                actionResult = `opened a new tab (${newTab.url}); you are now working in that tab, and your previous tab is still open`;
-                            }
-                            // If the click started a navigation, let it finish — but not for longer than
-                            // PAGE_LOAD_TIMEOUT_MS, since ad-heavy pages may never stop loading.
-                            const clickedSurface = newTab ? null : await getAgentSurface();
-                            if (clickedSurface) await waitForPageLoad(clickedSurface.wc, PAGE_LOAD_TIMEOUT_MS);
-                            // Re-read the surface: the navigation may have swapped the main frame.
-                            const webviewInfo = newTab ? null : await getAgentSurface();
-                            if (webviewInfo) {
-                                // Frame-level call: WebContents.executeJavaScript would wait for the load to finish.
-                                actionResult = await runInMainFrame<string>(webviewInfo.wc, `
-                                    (() => {
-                                        const el = document.activeElement;
-                                        if (!el || el === document.body || el === document.documentElement) return "focused: nothing";
-                                        const tag = el.tagName.toLowerCase();
-                                        const type = el.getAttribute('type') || '';
-                                        const placeholder = el.getAttribute('placeholder') || '';
-                                        const role = el.getAttribute('role') || '';
-                                        const id = el.id ? '#' + el.id : '';
-                                        const name = el.getAttribute('name') || '';
-                                        const parts = [tag];
-                                        if (type) parts.push('[type=' + type + ']');
-                                        if (id) parts.push(id);
-                                        if (name) parts.push('[name=' + name + ']');
-                                        if (role) parts.push('[role=' + role + ']');
-                                        if (placeholder) parts.push('placeholder="' + placeholder + '"');
-                                        return 'focused: ' + parts.join('');
-                                    })()
-                                `, 2000);
-                            }
-                        }
-
-                        const explanation = givenExplanation || "No explanation provided.";
-                        const element = "element" in cmd ? cmd.element : undefined;
-                        const pushedAction: PastAction = {
-                            tool: toolName,
-                            parameters: element ? { ...actionArgs, element } : actionArgs,
-                            explanation,
-                            ...(actionResult !== undefined || noteFailure
-                                ? { result: [actionResult, noteFailure].filter(Boolean).join("; ") }
-                                : {})
-                        };
-                        past_actions.push(pushedAction);
-                        emit("agent:action", explanation);
-
+                        // Loop check, once per turn, on the last page action that ran (meta tools and
+                        // skipped calls don't count). The page has already settled after it.
+                        if (!lastPageAction) continue;
+                        const pushedAction: PastAction = lastPageAction;
                         if (supervisorCooldown > 0) {
                             // Give the last intervention's refined prompt a real run before
                             // judging repetition again — otherwise reverting to currentTask
@@ -1702,11 +1803,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             if (repetitionCount > 2) {
                                 throwIfStopped();
                                 console.log("______________________________")
-                                console.log(`Agent has executed the same action ${repetitionCount} times:`, tool_arguments);
+                                console.log(`Agent has executed the same action ${repetitionCount} times:`, pushedAction.parameters);
                                 if (!(await jevSeesStuckLoop(instruction, currentTask, pushedAction))) {
                                     throwIfStopped();
                                     console.log("Repetition judged to be progress; skipping supervisor.");
-                                    await waitForPageToSettle(actionEndedAt);
                                     continue;
                                 }
                                 throwIfStopped();
@@ -1734,9 +1834,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                                 }
                             }
                         }
-
-                        // Let the page settle before the next observation.
-                        await waitForPageToSettle(actionEndedAt);
                     } catch (error) {
                         if (error instanceof AgentPausedError) {
                             if (await waitIfPaused()) break;

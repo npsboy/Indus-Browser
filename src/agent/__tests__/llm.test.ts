@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { backoffDelay, buildMessages, parseRetryAfter, postLlm, resetWorkerCapabilities } from "../llm";
+import { backoffDelay, buildMessages, parseRetryAfter, postLlm, readCompletion, resetWorkerCapabilities } from "../llm";
 
 type Call = { url: string; body?: any };
 
@@ -94,4 +94,45 @@ test("old Worker (404 on /capabilities): new roles map to old ones, hints become
     await postLlm("agent_strong", { messages }, undefined, { fetchImpl: impl, sleep: noSleep });
     assert.equal(calls[0].body.agentRole, "supervisor");
     assert.deepEqual(calls[0].body.payload.messages[0].content[0], { type: "text", text: "static", cache_control: { type: "ephemeral" } });
+});
+
+// ── readCompletion: several tool calls per reply (PLAN.md 2.5) ─────────────────
+
+test("readCompletion returns every tool call in order, with ids", () => {
+    const data = {
+        choices: [{
+            message: {
+                content: "Filling the form.",
+                tool_calls: [
+                    { id: "call_a", type: "function", function: { name: "fill", arguments: "{\"label\":\"3\",\"text\":\"Ada\"}" } },
+                    { id: "call_b", type: "function", function: { name: "click", arguments: "{\"label\":\"9\"}" } },
+                    { id: "call_c", type: "function", function: { name: "wait", arguments: "{\"seconds\":2}" } },
+                ],
+            },
+        }],
+    };
+    const { reply, toolCalls, tool } = readCompletion(data);
+    assert.equal(reply, "Filling the form.");
+    assert.deepEqual(toolCalls.map(c => [c.id, c.name]), [["call_a", "fill"], ["call_b", "click"], ["call_c", "wait"]]);
+    assert.equal(toolCalls[1].arguments, "{\"label\":\"9\"}");
+    assert.deepEqual(tool, toolCalls[0]);
+});
+
+test("readCompletion: missing ids are generated, object arguments become JSON, nameless entries are dropped", () => {
+    const { toolCalls } = readCompletion({
+        choices: [{ message: { content: null, tool_calls: [
+            { function: { name: "click", arguments: { label: "4" } } },
+            { id: "x", function: { arguments: "{}" } },
+            { id: "", function: { name: "view", arguments: undefined } },
+        ] } }],
+    });
+    assert.deepEqual(toolCalls, [
+        { id: "call_0", name: "click", arguments: "{\"label\":\"4\"}" },
+        { id: "call_2", name: "view", arguments: "" },
+    ]);
+});
+
+test("readCompletion: no tool calls, or no message at all", () => {
+    assert.deepEqual(readCompletion({ choices: [{ message: { content: "I can't." } }] }), { reply: "I can't.", toolCalls: [], tool: null });
+    assert.deepEqual(readCompletion(null), { reply: "", toolCalls: [], tool: null });
 });

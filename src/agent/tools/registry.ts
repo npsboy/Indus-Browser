@@ -144,7 +144,7 @@ export type ToolRegistry = {
     get(name: string): ToolDefinition | undefined;
     /** The `tools` array of an agent request, derived once from the zod schemas. */
     readonly specs: readonly FunctionToolSpec[];
-    /** Reads one tool call of a reply. `reply` is the reply's text, quoted back when there's no call. */
+    /** Reads one tool call of a reply (a reply may have several; each is read on its own). `reply` is the reply's text, quoted back when there's no call. */
     parseCall(call: RawToolCall | null, reply: string, ctx: ParseContext): CallOutcome;
 };
 
@@ -162,7 +162,7 @@ export function createToolRegistry(tools: readonly ToolDefinition[]): ToolRegist
         get: name => byName.get(name),
         parseCall(call, reply, ctx) {
             if (!call) {
-                return { status: "mistake", message: `failed: your reply had no tool call${reply ? ` (you wrote: ${JSON.stringify(reply.slice(0, 200))})` : ""}. Every step must be exactly one tool call.` };
+                return { status: "mistake", message: `failed: your reply had no tool call${reply ? ` (you wrote: ${JSON.stringify(reply.slice(0, 200))})` : ""}. Every reply must contain at least one tool call.` };
             }
             let args: unknown = {};
             try {

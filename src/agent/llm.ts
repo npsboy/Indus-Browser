@@ -17,7 +17,8 @@ export type LlmMessage = {
     cache?: boolean;
 };
 
-export type ToolCall = { name: string; arguments: string };
+/** One tool call of a reply. `id` is the provider's call id (generated when a provider leaves it out), for matching results to calls. */
+export type ToolCall = { id: string; name: string; arguments: string };
 
 // ---- Worker version --------------------------------------------------------------------
 // The current Worker answers /capabilities, translates the neutral cache hint per role and
@@ -210,13 +211,29 @@ export function buildMessages(messages: LlmMessage[], imageUrl?: string) {
     return out;
 }
 
-/** The assistant message of a chat completion response: its text and first tool call. */
-export function readCompletion(data: any): { reply: string; tool: ToolCall | null } {
+/**
+ * The assistant message of a chat completion response: its text and ALL its tool calls, in
+ * order (PLAN.md 2.5: several calls per turn). `tool` is the first call, for callers that
+ * only want one. Entries without a function name are dropped; missing ids get `call_<n>`.
+ */
+export function readCompletion(data: any): { reply: string; toolCalls: ToolCall[]; tool: ToolCall | null } {
     const message = data?.choices?.[0]?.message;
-    const fn = message?.tool_calls?.[0]?.function;
+    const raw: unknown[] = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+    const toolCalls: ToolCall[] = [];
+    raw.forEach((entry: any, index) => {
+        const fn = entry?.function;
+        if (!fn || typeof fn.name !== "string" || fn.name === "") return;
+        const args = fn.arguments;
+        toolCalls.push({
+            id: typeof entry.id === "string" && entry.id ? entry.id : `call_${index}`,
+            name: fn.name,
+            arguments: typeof args === "string" ? args : args === undefined || args === null ? "" : JSON.stringify(args),
+        });
+    });
     return {
         reply: typeof message?.content === "string" ? message.content : "",
-        tool: fn ? { name: fn.name, arguments: fn.arguments } : null,
+        toolCalls,
+        tool: toolCalls[0] ?? null,
     };
 }
 
