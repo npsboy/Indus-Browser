@@ -25,9 +25,15 @@ try {
 // shadow roots — neither is discoverable after the fact. Record both, in the
 // page's own world, before any page script runs. Proxies keep behaviour and
 // the functions' native toString intact.
+// The hooks are stored under Symbol.for(<random per-launch key>) rather than a named global
+// (see agent/hooksKey.ts); main passes the key as a command-line switch.
+const HOOKS_SWITCH = "--indus-agent-hooks-key=";
+const hooksKey = (process.argv.find((arg) => arg.startsWith(HOOKS_SWITCH)) ?? "").slice(HOOKS_SWITCH.length);
 try {
+  if (!hooksKey) throw new Error("no agent hooks key");
   contextBridge.executeInMainWorld({
-    func: () => {
+    args: [hooksKey],
+    func: (key: string) => {
       const CLICK_EVENTS = new Set(["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend"]);
       const listened = new WeakSet<Element>();
       const shadowRoots = new WeakMap<Element, ShadowRoot>();
@@ -46,7 +52,7 @@ try {
           return root;
         },
       });
-      Object.defineProperty(window, "__indusAgentHooks", { value: { listened, shadowRoots }, enumerable: false });
+      Object.defineProperty(window, Symbol.for(key), { value: { listened, shadowRoots }, enumerable: false });
     },
   });
 } catch {

@@ -8,6 +8,7 @@ import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, t
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
 import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
 
 const APP_URL = "http://localhost:5173";
 
@@ -326,6 +327,8 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     // Set here rather than as a <webview preload> attribute so pages can't swap it.
     win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
         webPreferences.preload = path.join(__dirname, "guestPreload.js");
+        // The random key the agent's page hooks are stored under (agent/hooksKey.ts).
+        webPreferences.additionalArguments = [...(webPreferences.additionalArguments ?? []), `${AGENT_HOOKS_SWITCH}${AGENT_HOOKS_KEY}`];
         webPreferences.contextIsolation = true;
         webPreferences.nodeIntegration = false;
         // Despite the name, this only makes the preload run in subframes too (Node stays
