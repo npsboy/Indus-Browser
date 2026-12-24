@@ -1186,7 +1186,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     let agentPaused = false;
     let agentRunning = false;
 
-    const MAX_ITERATIONS_PER_TASK = 40;
+    /**
+     * Step budget per task, in model turns (PLAN.md 2.5): one agent call = one turn, however
+     * many tool calls its reply carries. A turn interrupted by Pause before its reply arrived
+     * doesn't count.
+     */
+    const MAX_TURNS_PER_TASK = 40;
     const MAX_TASK_DURATION_MS = 5 * 60 * 1000;
     /** Times the supervisor may grant a fresh step/time budget to a task it judges to be progressing. */
     const MAX_BUDGET_EXTENSIONS_PER_TASK = 2;
@@ -1597,7 +1602,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 past_actions = [];
                 executor.resetCursor();
                 let overridePrompt: string | null = null;
-                let iterationCount = 0;
+                /** Model turns finished on this task (see MAX_TURNS_PER_TASK). */
+                let turnCount = 0;
                 let supervisorInterventions = 0;
                 let completionRejections = 0;
                 // Steps left before the repetition check may call the supervisor again. Set
@@ -1617,8 +1623,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         // Wait if paused (returns true if stopped while paused)
                         if (await waitIfPaused()) break;
 
-                        iterationCount++;
-                        if (iterationCount > MAX_ITERATIONS_PER_TASK || Date.now() - taskStartTime > MAX_TASK_DURATION_MS) {
+                        if (turnCount >= MAX_TURNS_PER_TASK || Date.now() - taskStartTime > MAX_TASK_DURATION_MS) {
                             console.error(`Agent exceeded step/time budget for task: "${currentTask}"`);
                             // Before giving up, ask the supervisor whether the agent is still progressing.
                             const progress = budgetExtensions < MAX_BUDGET_EXTENSIONS_PER_TASK
@@ -1627,7 +1632,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             if (progress?.progressing) {
                                 budgetExtensions++;
                                 console.log(`Supervisor says the agent is progressing; extending budget (${budgetExtensions}/${MAX_BUDGET_EXTENSIONS_PER_TASK}): ${progress.reason ?? ""}`);
-                                iterationCount = 1;
+                                turnCount = 0;
                                 taskStartTime = Date.now();
                             } else {
                                 const why = progress?.reason ? ` ${progress.reason}` : "";
@@ -1677,6 +1682,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         if (!response) {
                             throw new Error("Agent action endpoint returned no response.");
                         }
+                        turnCount++;
 
                         // All of the reply's tool calls, in order (PLAN.md 2.5), each read against
                         // this turn's observation. No call at all is a model mistake like a bad one.
