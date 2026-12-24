@@ -31,12 +31,6 @@ Output:
 }
 ```
 
-## Step delay (optional, simple or complex)
-By default the agent waits 0.3 seconds before every step after the first. To change it, add `step_delay_seconds` (0 to 120; 0 = no wait) and a short `step_delay_reason`; the agent is told about the wait. Set a longer delay only when time must pass between actions, e.g. a turn-based game where the opponent moves after each turn, a live page or video that must play or update, a site that rate-limits or flags fast actions, or the user asking to go slowly. Otherwise leave it out, since a delay slows every step.
-```
-{"complexity": "simple", "step_delay_seconds": 3, "step_delay_reason": "the chess opponent needs time to make its move after each turn"}
-```
-
 ## Editing the agent's notepad (optional, simple or complex)
 If given the agent's notepad, you may fix it before the new plan starts by adding a `notes_edits` array. Use it only when it helps, e.g. to tick off old PLAN steps that are clearly done, strike steps the user no longer wants, or correct a fact the latest message changed. A complex plan automatically replaces the old PLAN in the notepad (old unticked steps are removed, finished ones kept), so never rewrite the old plan or put your new plan in `notes_edits`.
 Each edit is one of:

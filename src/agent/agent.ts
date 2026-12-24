@@ -113,7 +113,7 @@ const SKIP_PLANNER_MIN_CONFIDENCE = 0.8;
 /** Yes/no questions for the planning decider (planner notepad / screenshot); goes with the planner (PLAN.md 2.4). */
 const contextQuestions: Record<string, unknown> = JSON.parse(readFileSync(join(__dirname, "prompts/jev/context-questions.json"), "utf-8"));
 /** Context blocks of an agent call. All are always sent when present (no decider withholding, PLAN.md 2.3). */
-type ContextId = "conversation" | "open_tabs" | "scroll_position" | "step_delay" | "older_actions";
+type ContextId = "conversation" | "open_tabs" | "scroll_position" | "older_actions";
 /** Past actions sent with an agent call: the last RECENT_ACTIONS_ALWAYS_SHOWN, plus older ones up to MAX_PAST_ACTIONS_SHOWN. */
 const RECENT_ACTIONS_ALWAYS_SHOWN = 5;
 const MAX_PAST_ACTIONS_SHOWN = 20;
@@ -129,15 +129,7 @@ function deciderSaysNeeded(answers: any, key: string): boolean {
 export type AgentTaskPlan = {
     complexity: string;
     tasks: string[];
-    /** Optional pause the planner asked for before each agent call (e.g. to let a page or game update). */
-    stepDelayMs?: number;
-    stepDelayReason?: string;
 };
-
-/** Upper bound on the planner's step delay, so a bad value can't stall a run. */
-const MAX_STEP_DELAY_MS = 120_000;
-/** Wait between agent calls when the planner doesn't set one. */
-const DEFAULT_STEP_DELAY_MS = 300;
 
 export type AgentRunResumeState = {
     plan?: AgentTaskPlan;
@@ -261,7 +253,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         throwIfStopped();
     }
 
-    type PlannerReply = { complexity: string; tasks?: string[]; notes_edits?: unknown; step_delay_seconds?: unknown; step_delay_reason?: unknown };
+    type PlannerReply = { complexity: string; tasks?: string[]; notes_edits?: unknown };
 
     /**
      * `includeNotes`: whether to send the notepad (the decider may judge it unneeded).
@@ -534,20 +526,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         console.log("Planner result:", plannerResult);
         applyNotesEdits(plannerResult.notes_edits, "planner");
 
-        const delaySeconds = toNumberIfFinite(plannerResult.step_delay_seconds);
-        // Left out (undefined) means the default; 0 means the planner wants no wait at all.
-        const stepDelayMs = delaySeconds !== null && delaySeconds >= 0
-            ? Math.min(Math.round(delaySeconds * 1000), MAX_STEP_DELAY_MS)
-            : undefined;
-        const stepDelay = stepDelayMs !== undefined
-            ? {
-                stepDelayMs,
-                ...(typeof plannerResult.step_delay_reason === "string" && plannerResult.step_delay_reason.trim()
-                    ? { stepDelayReason: plannerResult.step_delay_reason.trim() }
-                    : {}),
-            }
-            : {};
-
         if (plannerResult.complexity === "complex") {
             console.log("Planner determined the task is complex.");
             const tasks = plannerResult.tasks;
@@ -558,26 +536,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             return {
                 complexity: plannerResult.complexity,
                 tasks,
-                ...stepDelay,
             };
         }
 
         return {
             complexity: plannerResult.complexity,
             tasks: [instruction],
-            ...stepDelay,
         };
     }
-
-    /** The current run's step delay. One the planner set is shown to the agent on every call. */
-    let activeStepDelay: { ms: number; reason?: string; isDefault: boolean } | null = null;
-
-    function stepDelayContext(): string {
-        if (!activeStepDelay || activeStepDelay.isDefault || activeStepDelay.ms <= 0) return "";
-        const seconds = +(activeStepDelay.ms / 1000).toFixed(1);
-        return `\nStep delay: the planner set a ${seconds}s wait before each of your steps${activeStepDelay.reason ? ` (${activeStepDelay.reason})` : ""}. The screenshot is taken after that wait, so you don't need to spend steps waiting yourself; plan each action knowing the page will have had ${seconds}s to change by your next step.`;
-    }
-
 
     /**
      * The agent's notepad: short-term memory it writes and reads through the
@@ -912,8 +878,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             optional.open_tabs = `\nOpen tabs:\n${untrusted(openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n'), "tab titles")}`;
         }
         if (scrollPosition) optional.scroll_position = `\nScroll position: ${describeScrollPosition(scrollPosition)}`;
-        const stepDelay = stepDelayContext();
-        if (stepDelay) optional.step_delay = stepDelay;
         if (firstRecentAction > firstShownAction) optional.older_actions = formatActions(firstShownAction, firstRecentAction);
 
         const screenContext = screenNote ? `\nNote: ${screenNote}` : "";
@@ -945,7 +909,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                     ...(past_actions.length > 0
                         ? [{ role: "system" as const, content: "Previous actions taken so far:\n" + actionsText }]
                         : []),
-                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("step_delay")}${block("open_tabs")}${elementsContext}${notesContext()}${pageTextNextCall}` }
+                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("open_tabs")}${elementsContext}${notesContext()}${pageTextNextCall}` }
                 ], imageurl || undefined),
                 tools: TARGETING_MODE === "labels" ? LABEL_MODE_TOOLS : GRID_MODE_TOOLS,
                 // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
@@ -1919,8 +1883,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             webviewInfo.wc.sendInputEvent({ type: 'keyUp',   keyCode, ...eventBase } as any);
             console.log(`[Agent] Key pressed: ${cmd.key}${modifiers.length ? ` (modifiers: ${modifiers.join('+')})` : ''}`);
         } else if (cmd.type === "agent:wait") {
-            console.log(`[Agent] Waiting ${cmd.seconds}s...`);
-            await sleepInterruptible(cmd.seconds * 1000, 100);
+            const asked = toNumberIfFinite(cmd.seconds);
+            if (asked === null || asked < 0) return `failed: \`seconds\` must be a number from 0 to ${MAX_WAIT_SECONDS}`;
+            const seconds = Math.min(asked, MAX_WAIT_SECONDS);
+            console.log(`[Agent] Waiting ${seconds}s...`);
+            await sleepInterruptible(seconds * 1000, 100);
+            return seconds < asked
+                ? `waited ${seconds}s (capped: one wait is at most ${MAX_WAIT_SECONDS}s; wait again if the page still needs time)`
+                : `waited ${seconds}s`;
         }
     }
 
@@ -1978,8 +1948,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             cmd = { type: "agent:read_notes" };
         } else if (tool.name === "read_page") {
             cmd = { type: "agent:read_page", maxWords: tool_arguments.max_words, wholePage: tool_arguments.whole_page === true || tool_arguments.whole_page === "true" };
-        } else if (tool.name === "change_step_delay") {
-            cmd = { type: "agent:change_step_delay", seconds: tool_arguments.seconds, reason: typeof tool_arguments.reason === "string" ? tool_arguments.reason.trim() : "" };
         } else if (tool.name === "request_screenshot") {
             cmd = { type: "agent:request_screenshot" };
         } else if (tool.name === "set_mode") {
@@ -2299,18 +2267,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 }
             }
 
-            activeStepDelay = plan.stepDelayMs !== undefined
-                ? { ms: plan.stepDelayMs, reason: plan.stepDelayReason, isDefault: false }
-                : { ms: DEFAULT_STEP_DELAY_MS, isDefault: true };
-            if (!activeStepDelay.isDefault) {
-                const seconds = +(activeStepDelay.ms / 1000).toFixed(1);
-                console.log(`[Agent] Planner set a ${seconds}s delay between steps${activeStepDelay.reason ? `: ${activeStepDelay.reason}` : ""}`);
-                emit("agent:action", `Waiting ${seconds}s between steps${activeStepDelay.reason ? ` (${activeStepDelay.reason})` : ""}`);
-            }
-            emit("agent:step-delay", activeStepDelay);
-            // The first agent call of the run goes out right away; the delay is only between calls.
-            let delayBeforeNextCall = false;
-
             const tasks = plan.tasks;
             const requestedStartIndex = resumeState.startTaskIndex ?? 0;
             startTaskIndex = Math.min(Math.max(requestedStartIndex, 0), tasks.length - 1);
@@ -2346,14 +2302,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
                         // Wait if paused (returns true if stopped while paused)
                         if (await waitIfPaused()) break;
-
-                        if (activeStepDelay && activeStepDelay.ms > 0 && delayBeforeNextCall) {
-                            emit("agent:step-wait", { ms: activeStepDelay.ms });
-                            await sleepInterruptible(activeStepDelay.ms);
-                            // The planner's wait shouldn't count against the task's time budget.
-                            taskStartTime += activeStepDelay.ms;
-                        }
-                        delayBeforeNextCall = true;
 
                         iterationCount++;
                         if (iterationCount > MAX_ITERATIONS_PER_TASK || Date.now() - taskStartTime > MAX_TASK_DURATION_MS) {
@@ -2570,24 +2518,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             continue;
                         }
 
-                        if (cmd.type === "agent:change_step_delay") {
-                            const seconds = toNumberIfFinite(cmd.seconds);
-                            let delayResult: string;
-                            if (seconds === null || seconds < 0) {
-                                delayResult = "failed: `seconds` must be a number from 0 to 120.";
-                            } else {
-                                const ms = Math.min(Math.round(seconds * 1000), MAX_STEP_DELAY_MS);
-                                activeStepDelay = { ms, ...(cmd.reason ? { reason: cmd.reason } : {}), isDefault: false };
-                                emit("agent:step-delay", activeStepDelay);
-                                delayResult = `step delay set to ${+(ms / 1000).toFixed(1)}s${ms < Math.round(seconds * 1000) ? " (capped)" : ""}`;
-                            }
-                            console.log(`[Agent] change_step_delay: ${delayResult}`);
-                            const delayExplanation = tool_arguments.explanation || "Changed the step delay.";
-                            past_actions.push({ tool: tool.name, parameters: { seconds: cmd.seconds }, explanation: delayExplanation, result: delayResult });
-                            emit("agent:action", delayExplanation);
-                            continue;
-                        }
-
                         if (cmd.type === "agent:request_screenshot" || cmd.type === "agent:set_mode") {
                             // Only changes how the next step sees the page, so like the notepad tools it skips the
                             // browser action, the repetition check and the DOM wait.
@@ -2783,7 +2713,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             agentStopped = false;
             agentPaused = false;
             agentRunning = false;
-            activeStepDelay = null;
         }
     }
 

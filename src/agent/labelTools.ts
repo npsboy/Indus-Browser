@@ -176,11 +176,11 @@ export const LABEL_MODE_TOOLS = [
         type: "function",
         function: {
             name: "wait",
-            description: "Wait for a number of seconds. Use this when an action is still in progress and you don't want to interrupt it.",
+            description: "Wait a number of seconds (at most 30), then look at the page again. After each action the page is already given time to settle, so only use this when it needs longer: right after an action whose effect takes time, e.g. after your move in a board game, to let the opponent reply; or while something is still loading or playing. Call it again if the page still needs time.",
             parameters: {
                 type: "object",
                 properties: {
-                    seconds: { type: "integer", description: "The number of seconds to wait." },
+                    seconds: { type: "number", description: "Seconds to wait, from 0 to 30 (longer waits are cut to 30)." },
                     explanation: { type: "string", description: "one tiny sentence describing why you need to wait." },
                     note: NOTE_PARAM,
                 },
@@ -260,22 +260,6 @@ export const LABEL_MODE_TOOLS = [
                     explanation: { type: "string", description: "one tiny sentence describing why you are reading the page." },
                 },
                 required: []
-            }
-        }
-    },
-    {
-        type: "function",
-        function: {
-            name: "change_step_delay",
-            description: "Change the wait before each of your steps for the rest of the task. Raise it when the page needs time to react between actions (e.g. an opponent's move in a board game, slow loading); lower it (0 for none) when no waiting is needed anymore. The screenshot is taken after this wait.",
-            parameters: {
-                type: "object",
-                properties: {
-                    seconds: { type: "number", description: "Seconds to wait before each step, 0 to 120." },
-                    reason: { type: "string", description: "Short reason for the new delay." },
-                    explanation: { type: "string", description: "one tiny sentence describing why you are changing the delay." },
-                },
-                required: ["seconds"]
             }
         }
     },
