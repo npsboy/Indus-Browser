@@ -237,6 +237,8 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
         console.log(`[EVAL] (${index + 1}/${cfg.tasks.length}) ${task.id}: starting`);
         const sessionId = `eval-${task.id}-${Date.now().toString(36)}`;
         const warnings: string[] = [];
+        /** Approval-gate prompts and takeovers in this task (auto-answered in eval mode). */
+        const approvals: { kind: string; summary?: string; reasons?: string[]; alwaysOn?: boolean }[] = [];
         let answer: string | null = null;
         let doneResolve: () => void = () => {};
         const done = new Promise<void>(resolve => { doneResolve = resolve; });
@@ -244,6 +246,10 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             if (sid !== sessionId) return;
             if (channel === "agent:done") { answer = typeof payload === "string" ? payload : ""; doneResolve(); }
             else if (channel === "agent:warn" && typeof payload === "string") warnings.push(payload);
+            else if (channel === "agent:approval-request" && payload && typeof payload === "object") {
+                const r = payload as any;
+                approvals.push({ kind: String(r.kind), summary: r.summary ?? r.reason, reasons: r.reasons, alwaysOn: r.alwaysOn });
+            }
         };
 
         let error: string | null = null;
@@ -328,6 +334,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             error: setupError ?? error,
             answer,
             warnings,
+            approvals,
             finalUrl: agentWc && !agentWc.isDestroyed() ? agentWc.getURL() : null,
             eventLoop: loopStats(taskLoop),
             pageEnv,

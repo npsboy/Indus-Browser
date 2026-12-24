@@ -28,7 +28,31 @@ declare global {
     searchEngine: SearchEngine;
     secureDns: { mode: "off" | "automatic" | "secure"; provider: "cloudflare" | "quad9" | "google" | "mullvad" | "custom"; customUrl: string };
     proxy: { mode: "system" | "direct" | "custom"; rules: string; bypass: string };
+    approvalMode: ApprovalMode;
   };
+
+  /** How often the agent asks before acting (src/agent/safety). Masking, incognito and sensitive-site approval always apply. */
+  type ApprovalMode = "strict" | "balanced" | "autonomous";
+  type ApprovalDecision = "allow" | "deny";
+
+  /** Mirrors src/agent/approvalTypes.ts. */
+  type ActionApprovalRequest = {
+    id: string;
+    kind: "action";
+    summary: string;
+    reasons: string[];
+    tool: string;
+    url?: string;
+    alwaysOn: boolean;
+  };
+  type TakeoverRequest = {
+    id: string;
+    kind: "takeover";
+    reason: string;
+    url?: string;
+    source: "model" | "stuck";
+  };
+  type AgentApprovalRequest = ActionApprovalRequest | TakeoverRequest;
 
   type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? (T[K] extends unknown[] ? T[K] : DeepPartial<T[K]>) : T[K] };
 
@@ -90,7 +114,18 @@ declare global {
       onAgentNotes: (callback: (_event: any, sessionId: string, notes: string) => void) => (() => void);
       onOpenUrlInNewTab: (callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) => (() => void);
       chatRequest: (payload: any) => Promise<any>;
-      chatStreamRequest: (payload: any, onChunk: (delta: string) => void) => Promise<any>;
+      chatStreamRequest: (
+        payload: any,
+        onChunk: (delta: string) => void,
+        onApproval?: (event: { requestId: string; request: ActionApprovalRequest }) => void,
+        onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+      ) => Promise<any>;
+      respondChatApproval: (requestId: string, id: string, decision: ApprovalDecision) => void;
+      onAgentApprovalRequest: (callback: (sessionId: string, request: AgentApprovalRequest) => void) => (() => void);
+      onAgentApprovalCleared: (callback: (sessionId: string, id: string) => void) => (() => void);
+      respondAgentApproval: (sessionId: string, id: string, decision: ApprovalDecision) => void;
+      agentTakeoverDone: (sessionId: string, id: string) => void;
+      getApprovalModeOverride: () => Promise<ApprovalMode | null>;
       searchRouteRequest: (text: string) => Promise<any>;
       classifyChatInput: (text: string) => Promise<any>;
       generateSessionTitle: (text: string) => Promise<any>;

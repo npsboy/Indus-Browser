@@ -20,6 +20,8 @@ import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
 import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
+import { ApprovalCard, TakeoverCard } from "./components/ApprovalCard";
+import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "./lib/approvalMode";
 
 const NEW_TAB_URL = "indus://newtab";
 const HISTORY_URL = "indus://history";
@@ -1215,6 +1217,64 @@ function App() {
     }
   }
 
+  // Cards an agent is waiting on, by conversation: Allow / Deny before a sensitive action, or
+  // "Done, continue" after handing you control (PLAN.md 1.2). While one is open, the run waits.
+  const [pendingApprovals, setPendingApprovals] = useState<Record<string, AgentApprovalRequest[]>>({});
+  const currentApprovals = pendingApprovals[currentSessionId] ?? [];
+  const isAgentWaiting = currentApprovals.length > 0;
+  // Other conversations whose agent is waiting for you (announced at the top of the sidebar).
+  const approvalsElsewhere = Object.keys(pendingApprovals).filter(id => id !== currentSessionId && pendingApprovals[id].length > 0);
+  const anyApprovalPending = Object.values(pendingApprovals).some(list => list.length > 0);
+  // The chat's read_page tool asking to share the open page (PLAN.md 1.5).
+  const [chatApproval, setChatApproval] = useState<{ requestId: string; request: ActionApprovalRequest } | null>(null);
+  // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
+  const [showApprovalMenu, setShowApprovalMenu] = useState(false);
+  const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
+  useEffect(() => {
+    window.api?.getApprovalModeOverride().then(setApprovalOverride).catch(() => {});
+  }, []);
+
+  function removeApproval(sessionId: string, id?: string) {
+    setPendingApprovals(prev => {
+      if (!prev[sessionId]) return prev;
+      const rest = id ? prev[sessionId].filter(r => r.id !== id) : [];
+      const next = { ...prev };
+      if (rest.length) next[sessionId] = rest;
+      else delete next[sessionId];
+      return next;
+    });
+  }
+
+  function answerApproval(sessionId: string, id: string, decision: ApprovalDecision) {
+    window.api?.respondAgentApproval(sessionId, id, decision);
+    removeApproval(sessionId, id);
+  }
+
+  function finishTakeover(sessionId: string, id: string) {
+    window.api?.agentTakeoverDone(sessionId, id);
+    removeApproval(sessionId, id);
+  }
+
+  /** Brings up the tab a conversation's agent works in (for a takeover). */
+  function showAgentTab(sessionId: string) {
+    const tabId = agentTabBySessionRef.current.get(sessionId);
+    if (tabId && tabsRef.current.some(t => t.id === tabId) && !closingIdsRef.current.has(tabId)) activateTab(tabId);
+  }
+
+  useEffect(() => {
+    const offRequest = window.api?.onAgentApprovalRequest((sessionId, request) => {
+      setPendingApprovals(prev => ({ ...prev, [sessionId]: [...(prev[sessionId] ?? []).filter(r => r.id !== request.id), request] }));
+      // Make sure it's seen: the sidebar opens; a card for another conversation shows in a banner there.
+      setShowAssistant(true);
+      if (sessionId === currentSessionIdRef.current) setShowSessionHistory(false);
+    });
+    const offCleared = window.api?.onAgentApprovalCleared((sessionId, id) => removeApproval(sessionId, id));
+    return () => {
+      offRequest?.();
+      offCleared?.();
+    };
+  }, []);
+
   // The wait between steps the planner set for each running agent, and when its current wait ends.
   const [stepDelays, setStepDelays] = useState<Record<string, { ms: number; reason?: string; isDefault?: boolean; waitUntil?: number }>>({});
   const currentStepDelay = isAgentRunning ? stepDelays[currentSessionId] : undefined;
@@ -1407,24 +1467,15 @@ function App() {
     }
   };
 
-  async function getActivePageContextMessage(): Promise<{ role: 'system'; content: string } | null> {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    if (!activeTab || isInternalUrl(activeTab.url)) return null;
-
-    const webview = getActiveWebview();
-    if (!webview) return null;
-
-    try {
-      const text: string = await webview.executeJavaScript("document.body ? document.body.innerText : ''");
-      if (!text) return null;
-      const truncated = text.slice(0, 6000);
-      return {
-        role: 'system',
-        content: `The user is currently viewing "${activeTab.title || activeTab.url}" (${activeTab.url}). Page content:\n${truncated}`,
-      };
-    } catch {
-      return null;
-    }
+  /**
+   * The tab you're looking at, sent with each chat message. The chat model reads it only
+   * through its read_page tool, which asks first when the Approval mode or the page needs it.
+   */
+  function activeTabForChat(): { url: string; title?: string; webContentsId?: number } | undefined {
+    const tab = tabsRef.current.find(t => t.isActive && !closingIdsRef.current.has(t.id));
+    if (!tab) return undefined;
+    const webContentsId = isInternalUrl(tab.url) ? null : getWebContentsIdForTab(tab.id);
+    return { url: tab.url, title: tab.title, ...(webContentsId != null ? { webContentsId } : {}) };
   }
 
   /**
@@ -1470,17 +1521,16 @@ function App() {
   async function requestChatReply(history: { role: 'user' | 'assistant'; content: string }[], imageUrl?: string) {
     setIsChatLoading(true);
     try {
-      const pageContext = await getActivePageContextMessage();
-      const payloadMessages = [...(pageContext ? [pageContext] : []), ...history];
-
       let accumulated = "";
       const result = await window.api?.chatStreamRequest(
-        { agentRole: "conversant", messages: payloadMessages, ...(imageUrl ? { imageUrl } : {}) },
+        { agentRole: "conversant", messages: history, activeTab: activeTabForChat(), ...(imageUrl ? { imageUrl } : {}) },
         (delta: string) => {
           accumulated += delta;
           setIsChatLoading(false);
           setChatStreamingReply(accumulated);
-        }
+        },
+        (event) => setChatApproval(event),
+        (event) => setChatApproval(prev => (prev && prev.request.id === event.id ? null : prev)),
       );
 
       if (result && !result.error) {
@@ -1495,6 +1545,7 @@ function App() {
     } catch (error) {
       setChatMessages(prev => [...prev, { role: 'warning', text: `Network error: ${String(error)}` }]);
     } finally {
+      setChatApproval(null);
       setChatStreamingReply(null);
       setIsChatLoading(false);
     }
@@ -1672,6 +1723,7 @@ function App() {
   useEffect(() => {
     const cleanup = window.api?.onAgentDone((_event: any, sessionId: string, answer: string) => {
       setAgentRunState(sessionId, null);
+      removeApproval(sessionId);
       if (sessionId === currentSessionIdRef.current) setAgentCursor(null);
       if (answer && answer.trim()) {
         updateSessionMessages(sessionId, prev => [...prev, { role: 'reply', text: answer.trim() }]);
@@ -1759,7 +1811,7 @@ function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
+  }, [chatMessages, currentApprovals.length, chatApproval]);
 
   const liveTabCount = tabs.length - closingIds.size;
 
@@ -3195,10 +3247,11 @@ function App() {
           ) : (
             <button
               className={`icon-button agent-button ${showAssistant ? "active" : ""}`}
-              title="Agent"
+              title={anyApprovalPending ? "Agent: waiting for you" : "Agent"}
               onClick={() => setShowAssistant(!showAssistant)}
             >
               <img src={logo} alt="" className="assistant-icon" />Agent
+              {anyApprovalPending && !showAssistant && <span className="agent-button-badge" aria-label="Waiting for you" />}
             </button>
           )}
 
@@ -3530,6 +3583,23 @@ function App() {
                 </button>
               </div>
             </div>
+            {approvalsElsewhere.length > 0 && (() => {
+              const waiting = sidebarSessions.find(s => s.id === approvalsElsewhere[0]);
+              const label = approvalsElsewhere.length > 1
+                ? `${approvalsElsewhere.length} agent tasks are waiting for you`
+                : `"${waiting?.title ?? 'Another task'}" is waiting for you`;
+              return (
+                <div className="approval-elsewhere-banner" role="status">
+                  <span className="material-symbols-outlined">front_hand</span>
+                  <span className="approval-elsewhere-text" title={label}>{label}</span>
+                  {waiting && (
+                    <button type="button" className="task-suggestion-button" onClick={() => openSidebarSession(waiting)}>
+                      Open
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {showAgentPanels && receivedTips.length > 0 && (
               <div className="agent-notepad">
                 <button
@@ -3647,7 +3717,9 @@ function App() {
                         className={`assistant-session-item${session.id === currentSessionId ? ' active' : ''}`}
                         onClick={() => openSidebarSession(session)}
                       >
-                        {runningAgents[session.id] && (
+                        {pendingApprovals[session.id]?.length ? (
+                          <span className="material-symbols-outlined assistant-session-approval" title="Waiting for you">front_hand</span>
+                        ) : runningAgents[session.id] && (
                           <span
                             className={`assistant-session-running${runningAgents[session.id].paused ? ' paused' : ''}`}
                             title={runningAgents[session.id].paused ? 'Agent paused' : 'Agent running'}
@@ -3784,7 +3856,8 @@ function App() {
                     }
 
                     const isExpanded = expandedAgentGroups.has(block.startIndex);
-                    const isActiveGroup = isAgentRunning && blockIndex === blocks.length - 1;
+                    // Paused or waiting for you isn't "working".
+                    const isActiveGroup = isAgentRunning && !isAgentPaused && !isAgentWaiting && blockIndex === blocks.length - 1;
                     const currentStep = block.items[block.items.length - 1];
 
                     return (
@@ -3838,7 +3911,32 @@ function App() {
                   </div>
                 </div>
               )}
-              {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && (
+              {currentApprovals.map(request => request.kind === 'action' ? (
+                <ApprovalCard
+                  key={request.id}
+                  request={request}
+                  title={request.alwaysOn ? 'Approval needed (always asked)' : 'Approval needed'}
+                  onDecide={decision => answerApproval(currentSessionId, request.id, decision)}
+                />
+              ) : (
+                <TakeoverCard
+                  key={request.id}
+                  request={request}
+                  onDone={() => finishTakeover(currentSessionId, request.id)}
+                  onShowTab={agentTabBySession[currentSessionId] ? () => showAgentTab(currentSessionId) : undefined}
+                />
+              ))}
+              {chatApproval && (
+                <ApprovalCard
+                  request={chatApproval.request}
+                  title="Share this page with the chat?"
+                  onDecide={decision => {
+                    window.api?.respondChatApproval(chatApproval.requestId, chatApproval.request.id, decision);
+                    setChatApproval(null);
+                  }}
+                />
+              )}
+              {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && !chatApproval && (
                 <div className="chat-message chat-message-reply">
                   <span className="chat-bubble chat-bubble-reply chat-bubble-loading">{chatLoadingText}</span>
                 </div>
@@ -3862,6 +3960,13 @@ function App() {
             <div className="assistant-input-container">
               {isAgentRunning && (
                 <div className="agent-control-row">
+                  {isAgentWaiting ? (
+                    // The run is held by the card above; Pause / Resume would mean nothing until it's answered.
+                    <div className="agent-waiting-chip">
+                      <span className="material-symbols-outlined">front_hand</span>
+                      {currentApprovals[0].kind === 'takeover' ? 'Paused: your turn' : 'Paused: waiting for your approval'}
+                    </div>
+                  ) : (
                   <button
                     className="agent-control-button"
                     onClick={isAgentPaused ? handleAgentResume : handleAgentPause}
@@ -3869,7 +3974,8 @@ function App() {
                   >
                     <img src={isAgentPaused ? playIcon : pauseIcon} alt={isAgentPaused ? "Resume" : "Pause"} />
                   </button>
-                  {currentStepDelay && (
+                  )}
+                  {currentStepDelay && !isAgentWaiting && (
                     <div
                       className={`agent-step-delay-chip${stepWaitLeft > 0 ? ' agent-step-delay-chip-waiting' : ''}`}
                       title={currentStepDelay.isDefault
@@ -3988,6 +4094,53 @@ function App() {
                     </div>
                   )}
                 </div>
+
+                {(() => {
+                  const approvalMode = approvalOverride ?? settings?.approvalMode ?? 'balanced';
+                  return (
+                    <div className="approval-mode-anchor">
+                      <button
+                        type="button"
+                        className="assistant-mode-button approval-mode-button"
+                        title={approvalOverride
+                          ? `Approval mode: ${APPROVAL_MODE_INFO[approvalMode].label} (set by INDUS_APPROVAL_MODE for this launch)`
+                          : `Approval mode: ${APPROVAL_MODE_INFO[approvalMode].label}. ${APPROVAL_MODE_INFO[approvalMode].detail}`}
+                        disabled={!!approvalOverride}
+                        onClick={() => setShowApprovalMenu(open => !open)}
+                      >
+                        <span className="material-symbols-outlined">verified_user</span>
+                        {APPROVAL_MODE_INFO[approvalMode].label}
+                        <span className="dropdown-icon" aria-hidden="true">
+                          <svg width="10" height="6" viewBox="0 0 10 6" fill="none">
+                            <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </span>
+                      </button>
+                      {showApprovalMenu && (
+                        <div className="assistant-mode-menu approval-mode-menu">
+                          <div className="approval-mode-menu-title">Approval mode</div>
+                          {APPROVAL_MODE_ORDER.map(mode => (
+                            <div
+                              key={mode}
+                              className={`assistant-mode-item approval-mode-item${mode === approvalMode ? ' selected' : ''}`}
+                              onClick={() => {
+                                void window.api?.updateSettings({ approvalMode: mode });
+                                setShowApprovalMenu(false);
+                              }}
+                            >
+                              <div className="approval-mode-item-label">
+                                {APPROVAL_MODE_INFO[mode].label}
+                                {mode === approvalMode && <span className="material-symbols-outlined">check</span>}
+                              </div>
+                              <div className="approval-mode-item-detail">{APPROVAL_MODE_INFO[mode].detail}</div>
+                            </div>
+                          ))}
+                          <div className="approval-mode-menu-note">{APPROVAL_MODE_ALWAYS_ON}</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

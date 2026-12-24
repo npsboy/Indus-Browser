@@ -227,23 +227,78 @@ function chatRequest(payload: any): Promise<any> {
     return ipcRenderer.invoke('chat-request', payload);
 }
 
-function chatStreamRequest(payload: any, onChunk: (delta: string) => void): Promise<any> {
+// `chat:approval-request` / `chat:approval-cleared` for a chat request (read_page asking to share the page).
+type ChatApprovalEvent = { requestId: string; request: any };
+
+/**
+ * Streams a chat reply. `onApproval` is called when a chat tool (read_page) needs the
+ * user's OK; answer with respondChatApproval(requestId, request.id, decision).
+ * `onApprovalCleared` says the card is no longer needed.
+ */
+function chatStreamRequest(
+    payload: any,
+    onChunk: (delta: string) => void,
+    onApproval?: (event: ChatApprovalEvent) => void,
+    onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+): Promise<any> {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const chunkChannel = `chat-stream-chunk-${requestId}`;
     const doneChannel = `chat-stream-done-${requestId}`;
 
     return new Promise((resolve) => {
         const onChunkEvent = (_event: any, delta: string) => onChunk(delta);
+        const onApprovalEvent = (_event: any, id: string, request: any) => {
+            if (id !== requestId) return;
+            // A caller with no card to show (ChatPage) can't approve anything.
+            if (onApproval) onApproval({ requestId, request });
+            else respondChatApproval(requestId, request?.id, "deny");
+        };
+        const onClearedEvent = (_event: any, id: string, cardId: string) => {
+            if (id === requestId) onApprovalCleared?.({ requestId, id: cardId });
+        };
         const onDoneEvent = (_event: any, result: any) => {
             ipcRenderer.removeListener(chunkChannel, onChunkEvent);
             ipcRenderer.removeListener(doneChannel, onDoneEvent);
+            ipcRenderer.removeListener("chat:approval-request", onApprovalEvent);
+            ipcRenderer.removeListener("chat:approval-cleared", onClearedEvent);
             resolve(result);
         };
 
         ipcRenderer.on(chunkChannel, onChunkEvent);
         ipcRenderer.on(doneChannel, onDoneEvent);
+        ipcRenderer.on("chat:approval-request", onApprovalEvent);
+        ipcRenderer.on("chat:approval-cleared", onClearedEvent);
         ipcRenderer.send('chat-request-stream', { requestId, payload });
     });
+}
+
+function respondChatApproval(requestId: string, id: string, decision: 'allow' | 'deny') {
+    ipcRenderer.send('chat:approval-response', requestId, id, decision);
+}
+
+// ---- Agent approval gate and takeover (contract: src/agent/approvalTypes.ts) ----
+function onAgentApprovalRequest(callback: (sessionId: string, request: any) => void) {
+    const listener = (_event: unknown, sessionId: string, request: any) => callback(sessionId, request);
+    ipcRenderer.on('agent:approval-request', listener);
+    return () => ipcRenderer.removeListener('agent:approval-request', listener);
+}
+
+function onAgentApprovalCleared(callback: (sessionId: string, id: string) => void) {
+    const listener = (_event: unknown, sessionId: string, id: string) => callback(sessionId, id);
+    ipcRenderer.on('agent:approval-cleared', listener);
+    return () => ipcRenderer.removeListener('agent:approval-cleared', listener);
+}
+
+function respondAgentApproval(sessionId: string, id: string, decision: 'allow' | 'deny') {
+    ipcRenderer.send('agent:approval-response', sessionId, id, decision);
+}
+
+function agentTakeoverDone(sessionId: string, id: string) {
+    ipcRenderer.send('agent:takeover-done', sessionId, id);
+}
+
+function getApprovalModeOverride(): Promise<'strict' | 'balanced' | 'autonomous' | null> {
+    return ipcRenderer.invoke('approval-mode:env-override');
 }
 
 function searchRouteRequest(text: string): Promise<any> {
@@ -352,6 +407,12 @@ contextBridge.exposeInMainWorld('api', {
     onOpenUrlInNewTab,
     chatRequest,
     chatStreamRequest,
+    respondChatApproval,
+    onAgentApprovalRequest,
+    onAgentApprovalCleared,
+    respondAgentApproval,
+    agentTakeoverDone,
+    getApprovalModeOverride,
     searchRouteRequest,
     classifyChatInput,
     generateSessionTitle

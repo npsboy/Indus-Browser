@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { AGENT_HOOKS_EXPR } from "./hooksKey";
 
 /** A labelled interactive element. Coordinates are in surface pixels: the space
  * agent:click's x/y and sendInputEvent use (guest DIPs for a webview, host CSS
@@ -53,7 +54,7 @@ export type LabelMap = Map<string, LabelEntry>;
  * agree on tree-walking and hit-testing.
  */
 const PAGE_HELPERS = `
-    const HOOKS = window.__indusAgentHooks || null;
+    const HOOKS = ${AGENT_HOOKS_EXPR};
 
     // Includes closed roots captured by the guest preload's attachShadow hook.
     const getShadowRoot = (el) => el.shadowRoot || (HOOKS && HOOKS.shadowRoots.get(el)) || null;

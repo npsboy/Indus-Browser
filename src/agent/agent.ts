@@ -23,6 +23,14 @@ import { GRID_MODE_TOOLS } from "./gridTools";
 import { LABEL_MODE_TOOLS } from "./labelTools";
 import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
+import { untrusted } from "./untrusted";
+import { AGENT_HOOKS_ACCESSOR } from "./hooksKey";
+import type { AgentApprovalBridge } from "./approvalTypes";
+import {
+    approvalNeeded, assessScannedPage, maskElementDescriptions, maskFieldValue, maskSensitiveText, parseApprovalMode,
+    prepareScreenshotForModel, scanPageForSensitiveData, sensitiveLabelsFor,
+    type ApprovalMode, type SensitiveFieldKind, type SensitiveScanResult, type SensitivityResult,
+} from "./safety";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -190,6 +198,8 @@ export type AgentRuntimeOptions = {
     /** Sends an agent event to the UI; main tags it with the agent's conversation. */
     emit: (channel: string, payload?: unknown) => void;
     tabs: AgentTabBridge;
+    /** Approval gate + user takeover (PLAN.md 1.2). Without it, gated actions are denied (fail closed). */
+    approvals?: AgentApprovalBridge;
 };
 
 export type AgentRuntime = {
@@ -212,9 +222,11 @@ export class AgentTabClosedError extends Error {
  * at once — each in its own tab, with its own plan, actions, notepad and labels.
  */
 export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
-    const { emit, tabs } = options;
+    const { emit, tabs, approvals } = options;
 
     let pendingFetchAbortController: AbortController | null = null;
+    /** Aborted by Stop while an approval card or a takeover is waiting for the user. */
+    let pendingApprovalAbortController: AbortController | null = null;
 
     function throwIfStopped(): void {
         if (agentStopped) {
@@ -986,7 +998,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const footer = truncated
             ? `\n=== END OF PAGE TEXT — cut short: showing only the first ${shownWords} of ${totalWords} words. For all of it, call read_page with max_words: ${totalWords}${wholePage ? " and whole_page: true" : ""}. ===`
             : "\n=== END OF PAGE TEXT ===";
-        pageTextNextCall = `${header}${text.slice(0, cutAt)}${footer}`;
+        pageTextNextCall = `${header}${untrusted(maskSensitiveText(text.slice(0, cutAt)), url)}${footer}`;
         const what = page.mainOnly ? "main content" : "page";
         return truncated
             ? `got the first ${shownWords} of ${totalWords} words of the ${what} (cut short); the text is shown in the next step only — note what you need`
@@ -1012,7 +1024,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         // A sub-task (or a supervisor's refined prompt) on its own loses the conversation it came from.
         if (overallRequest) optional.conversation = `\n\nOverall request this is part of (including the conversation so far):\n${overallRequest}\n`;
         if (openTabs && openTabs.length > 0) {
-            optional.open_tabs = `\nOpen tabs:\n${openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n')}`;
+            // Titles are written by the pages, so they are untrusted too.
+            optional.open_tabs = `\nOpen tabs:\n${untrusted(openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n'), "tab titles")}`;
         }
         if (scrollPosition) optional.scroll_position = `\nScroll position: ${describeScrollPosition(scrollPosition)}`;
         const stepDelay = stepDelayContext();
@@ -1021,9 +1034,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
         const screenContext = screenNote ? `\nNote: ${screenNote}` : "";
         const elementsContext = domText !== undefined
-            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${domText}`
+            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${untrusted(domText, currentUrl)}`
             : elements
-                ? `\nInteractive elements on screen (label, element):\n${formatElementList(elements)}`
+                ? `\nInteractive elements on screen (label, element):\n${untrusted(formatElementList(elements), currentUrl)}`
                 : "";
         await decideStepContext(userPrompt, currentUrl, optional);
         throwIfStopped();
@@ -1209,6 +1222,132 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         domText?: string;
     };
 
+    // ---- Safety (PLAN.md 1.2): masking, sensitive-page detection, approval gate ----------------
+
+    /** The latest observation's sensitivity verdict for the agent's page (the gate uses it). */
+    let lastPageSafety: SensitivityResult | null = null;
+    /** Latest observation's labels that are password / card / OTP / PIN fields. */
+    let lastSensitiveLabels: Map<string, SensitiveFieldKind> = new Map();
+    /** Set when the gate asked the user during this run (the optional verifier uses it, PLAN.md 2.2). */
+    let gateFiredThisRun = false;
+    let approvalCounter = 0;
+
+    function approvalMode(): ApprovalMode {
+        return approvals?.mode() ?? parseApprovalMode(process.env.INDUS_APPROVAL_MODE);
+    }
+
+    /**
+     * Scans the agent's page for sensitive fields and decides whether it is a sensitive page.
+     * The browser's own pages (renderer surface: new tab page) aren't web content: not scanned.
+     */
+    async function assessPageSafety(surface: ActiveSurface, labels: LabelMap): Promise<{ scan: SensitiveScanResult | null; page: SensitivityResult }> {
+        if (surface.kind !== "webview") {
+            lastPageSafety = { sensitive: false, reasons: [], categories: [] };
+            lastSensitiveLabels = new Map();
+            return { scan: null, page: lastPageSafety };
+        }
+        const scan = await scanPageForSensitiveData(surface.wc.mainFrame, { hooksAccessor: AGENT_HOOKS_ACCESSOR });
+        const page = assessScannedPage(scan, surface.wc.getURL());
+        lastPageSafety = page;
+        lastSensitiveLabels = await sensitiveLabelsFor(labels, { hooksAccessor: AGENT_HOOKS_ACCESSOR }).catch(() => new Map());
+        return { scan, page };
+    }
+
+    /** One line for the approval card. Values typed into sensitive fields are masked. */
+    function describeForApproval(cmd: any): string {
+        const el = cmd.element ? ` ${cmd.element}` : "";
+        switch (cmd.type) {
+            case "agent:click": return `Click${el || " on the page"}`;
+            case "agent:fill": {
+                const value = maskFieldValue(String(cmd.text ?? ""), lastSensitiveLabels.get(cmd.label));
+                return `Type "${maskSensitiveText(value).slice(0, 120)}" into${el}${cmd.pressEnter ? ", then press Enter" : ""}`;
+            }
+            case "agent:type": return `Type "${maskSensitiveText(String(cmd.text ?? "")).slice(0, 120)}"${cmd.pressEnter ? ", then press Enter" : ""}`;
+            case "agent:select": return `Choose "${cmd.option}" in${el}`;
+            case "agent:keypress": return `Press ${cmd.key}`;
+            case "agent:navigate": return `Open ${cmd.url}`;
+            case "agent:new-tab": return `Open a new tab: ${cmd.url || "about:blank"}`;
+            default: return String(cmd.type).replace(/^agent:/, "");
+        }
+    }
+
+    /**
+     * The approval gate, at the single command-execution point. Returns a tool result for the
+     * model when the action must not run (denied, or no way to ask), otherwise null.
+     */
+    async function gateCommand(cmd: any): Promise<string | null> {
+        const surface = await getAgentSurface().catch(() => null);
+        const currentUrl = surface?.kind === "webview" ? surface.wc.getURL() : undefined;
+        const decision = approvalNeeded(approvalMode(), {
+            tool: cmd.type,
+            target: cmd.element !== undefined || cmd.label !== undefined
+                ? { description: cmd.element, fieldKind: cmd.label !== undefined ? lastSensitiveLabels.get(String(cmd.label)) : undefined }
+                : undefined,
+            key: cmd.key,
+            pressEnter: cmd.pressEnter,
+            text: typeof cmd.text === "string" ? cmd.text : undefined,
+            currentUrl,
+            destinationUrl: cmd.type === "agent:navigate" || cmd.type === "agent:new-tab" ? cmd.url : undefined,
+            risk: cmd.risk,
+            incognito: false, // The agent only drives regular windows.
+            page: surface?.kind === "webview" ? lastPageSafety : null,
+        });
+        if (!decision.needed) return null;
+        gateFiredThisRun = true;
+        const summary = describeForApproval(cmd);
+        console.log(`[Agent] Approval needed (${approvalMode()}): ${summary} — ${decision.reasons.join("; ")}`);
+        if (!approvals) {
+            return `not run: this action needs the user's approval (${decision.reasons.join("; ")}) and approval isn't available here. Don't retry it; explain in your final answer.`;
+        }
+        emit("agent:action", `Waiting for your approval: ${summary}`);
+        pendingApprovalAbortController = new AbortController();
+        let answer: "allow" | "deny";
+        try {
+            answer = await approvals.requestApproval({
+                id: `approval-${Date.now()}-${++approvalCounter}`,
+                kind: "action",
+                summary,
+                reasons: decision.reasons,
+                tool: String(cmd.type).replace(/^agent:/, ""),
+                url: currentUrl,
+                alwaysOn: decision.alwaysOn,
+            }, pendingApprovalAbortController.signal);
+        } finally {
+            pendingApprovalAbortController = null;
+        }
+        throwIfStopped();
+        if (answer === "allow") {
+            emit("agent:action", `Approved: ${summary}`);
+            return null;
+        }
+        emit("agent:action", `Denied: ${summary}`);
+        return `denied by the user: "${summary}" was not run. Don't retry it or work around it; choose another way that respects the denial, or stop and explain in your final answer.`;
+    }
+
+    /** Hands control to the user (request_takeover tool, or loop escalation) until "Done, continue". */
+    async function requestUserTakeover(reason: string, source: "model" | "stuck"): Promise<string> {
+        if (!approvals) return "failed: handing control to the user isn't available here; explain what the user needs to do in your final answer.";
+        const surface = await getAgentSurface().catch(() => null);
+        emit("agent:action", `Your turn: ${reason}`);
+        gateFiredThisRun = true;
+        pendingApprovalAbortController = new AbortController();
+        try {
+            // No observation runs while the user has control: the loop is blocked right here.
+            await approvals.requestTakeover({
+                id: `takeover-${Date.now()}-${++approvalCounter}`,
+                kind: "takeover",
+                reason,
+                url: surface?.kind === "webview" ? surface.wc.getURL() : undefined,
+                source,
+            }, pendingApprovalAbortController.signal);
+        } finally {
+            pendingApprovalAbortController = null;
+        }
+        throwIfStopped();
+        emit("agent:action", "You handed control back; continuing.");
+        return "the user finished and handed control back. Check the page before continuing: it may have changed.";
+    }
+
     /**
      * DOM mode's observation: the labelled elements and the visible text, as text. No frame
      * capture, so it's fast and works the same for a tab in the background.
@@ -1235,11 +1374,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const extraction = await extractInteractiveElements(surface.wc, region);
             currentLabels = extraction.labels;
             const blocks = await extractVisibleText(surface.wc, region);
+            // Passwords, card numbers, codes are masked before anything reaches a model.
+            await assessPageSafety(surface, extraction.labels);
+            const elements = maskElementDescriptions(extraction.elements, lastSensitiveLabels);
             return {
                 base64: "", w: 0, h: 0,
                 winW: Math.round(extraction.surfaceW), winH: Math.round(extraction.surfaceH),
-                elements: extraction.elements,
-                domText: formatDomSnapshot(extraction.elements, blocks),
+                elements,
+                domText: maskSensitiveText(formatDomSnapshot(elements, blocks)),
             };
         }
         console.error("takeDomSnapshot: no agent surface after retries");
@@ -1272,6 +1414,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         let elements: LabeledElement[] = [];
         // Size of the space element boxes are positioned in (see ExtractionResult).
         let labelSurface: { w: number; h: number } | null = null;
+        let safety: { scan: SensitiveScanResult | null; page: SensitivityResult } | null = null;
 
         for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
             if (attempt > 0) {
@@ -1296,9 +1439,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                     ? { x: webviewInfo.x, y: webviewInfo.y, w: webviewInfo.w, h: webviewInfo.h }
                     : null;
                 const extraction = await extractInteractiveElements(webviewInfo.wc, region);
-                elements = extraction.elements;
                 currentLabels = extraction.labels;
                 labelSurface = { w: extraction.surfaceW, h: extraction.surfaceH };
+                safety = await assessPageSafety(webviewInfo, extraction.labels);
+                elements = maskElementDescriptions(extraction.elements, lastSensitiveLabels);
+            } else {
+                // Grid mode has no labeler pass; the scan still finds the fields to box out.
+                safety = await assessPageSafety(webviewInfo, new Map());
             }
             // capturePage waits for a frame, and a tab that isn't on screen may never produce
             // one — so never wait on it indefinitely.
@@ -1347,10 +1494,24 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         const resized = image.resize({ width: 1200 });
         const w = resized.getSize().width;
         const h = resized.getSize().height;
-        const rawBase64 = resized.toDataURL();
-        if (!rawBase64 || rawBase64 === "data:,") {
+        const capturedBase64 = resized.toDataURL();
+        if (!capturedBase64 || capturedBase64 === "data:,") {
             console.error("takeScreenshot: toDataURL returned empty string");
             return null;
+        }
+        // Box out sensitive fields; on a sensitive page, or when masking can't be guaranteed
+        // (payment iframes, closed shadow roots, ...), send no screenshot: fail closed.
+        let rawBase64 = capturedBase64;
+        if (webviewInfo.kind === "webview") {
+            const scale = (w / winW) * (webviewInfo.wc.getZoomFactor() || 1);
+            const shot = await prepareScreenshotForModel(capturedBase64, safety?.page, safety?.scan ?? null, { scale });
+            if (!shot.ok || !shot.base64) {
+                console.log(`[Agent] Screenshot withheld: ${shot.reason}`);
+                const fallback = await takeDomSnapshot();
+                if (!fallback) return null;
+                return { ...fallback, note: `No screenshot this step (${shot.reason}); working from the masked text snapshot instead.` };
+            }
+            rawBase64 = shot.base64;
         }
         let processedBase64: string;
         if (TARGETING_MODE === "labels") {
@@ -1569,15 +1730,24 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
     /** Runs a browser command. Returns a result to show the model, for commands that have one. */
-    async function executeCommand(cmd: any): Promise<string | undefined> {
+    /**
+     * Runs one command on the page. Every page action passes the approval gate here first
+     * (the single execution point); `internal` marks follow-up steps of an already-approved
+     * command (e.g. the Enter after a fill).
+     */
+    async function executeCommand(cmd: any, internal = false): Promise<string | undefined> {
         throwIfStopped();
+        if (!internal) {
+            const blocked = await gateCommand(cmd);
+            if (blocked !== null) return blocked;
+        }
 
         if (cmd.type === "agent:fill") {
             // Straight through the DOM: no focus or native input needed, so it works in a background tab too.
             const result = await fillLabeledElement(currentLabels, cmd.label, cmd.text);
             if (cmd.pressEnter && !result.startsWith("failed")) {
                 await sleepInterruptible(150, 50);
-                await executeCommand({ type: "agent:keypress", key: "Enter" });
+                await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
                 return `${result}; pressed Enter`;
             }
             return result;
@@ -1776,7 +1946,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             if (cmd.pressEnter) {
                 // Let input handlers (autocomplete, validation) catch up before submitting.
                 await sleepInterruptible(150, 50);
-                await executeCommand({ type: "agent:keypress", key: "Enter" });
+                await executeCommand({ type: "agent:keypress", key: "Enter" }, true);
             }
         } else if (cmd.type === "agent:navigate") {
             if (cmd.new_tab !== false && cmd.url !== "back") {
@@ -1919,6 +2089,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             cmd = { type: "agent:warn", message: tool_arguments.message };
         } else if (tool.name === "final_answer") {
             cmd = { type: "agent:final_answer", text: tool_arguments.answer };
+        } else if (tool.name === "request_takeover") {
+            cmd = { type: "agent:request_takeover", reason: String(tool_arguments.reason ?? "").trim() || "Please complete this step yourself." };
         } else if (tool.name === "write_notes") {
             const mode = tool_arguments.mode === "replace" || tool_arguments.mode === "edit" ? tool_arguments.mode : "append";
             cmd = { type: "agent:write_notes", text: String(tool_arguments.text ?? ""), mode, find: typeof tool_arguments.find === "string" ? tool_arguments.find : undefined };
@@ -2031,6 +2203,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     function setAgentStopped(v: boolean) {
         agentStopped = v;
+        if (v && pendingApprovalAbortController) {
+            pendingApprovalAbortController.abort();
+            pendingApprovalAbortController = null;
+        }
         if (v && pendingFetchAbortController) {
             pendingFetchAbortController.abort();
             pendingFetchAbortController = null;
@@ -2227,6 +2403,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         deciderContext = null;
         decidedContextIds = "";
         lastOwnTabId = undefined;
+        gateFiredThisRun = false;
+        lastPageSafety = null;
+        lastSensitiveLabels = new Map();
         throwIfStopped();
         let finalAnswer = "";
         let currentTaskIndex = 0;
@@ -2572,8 +2751,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             continue;
                         }
 
+                        if (cmd.type === "agent:request_takeover") {
+                            const takeoverResult = await requestUserTakeover(cmd.reason, "model");
+                            past_actions.push({ tool: tool.name, parameters: { reason: cmd.reason }, explanation: tool_arguments.explanation || "Handed control to the user.", result: takeoverResult });
+                            continue;
+                        }
+
                         throwIfStopped();
 
+                        // The model's own risk flag feeds the approval gate.
+                        if (tool_arguments.risk !== undefined) cmd.risk = tool_arguments.risk;
                         console.log("Executing command:", cmd);
                         // fill / select_option report what the field now holds, so the agent can check without a screenshot.
                         let actionResult: string | undefined = await executeCommand(cmd);

@@ -7,8 +7,12 @@ import { buildSessionInstruction, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
-import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
-import { prepareEvalMode, startEvalMode } from "./evalMode";
+import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
+import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from "./agent/approvalTypes";
+import { assistantToolCallMessage, MAX_CHAT_TOOL_ROUNDS, readStreamDelta, runChatToolCalls, splitSseData, ToolCallAssembler } from "./chatTools";
+import { chatToolsFor, parseChatActiveTab, type ChatToolContext } from "./chatReadPage";
+import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
 
 // Benchmark mode (eval/run.js sets INDUS_EVAL); does nothing otherwise. Must run before app is ready.
 prepareEvalMode();
@@ -291,7 +295,11 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     win.on("closed", () => {
         windowConfigs.delete(shellId);
         if (incognito) endIncognitoSessionIfLast();
-        else setMainWindow(null);
+        else {
+            setMainWindow(null);
+            // Nobody is left to answer the agents' cards.
+            for (const slot of agentSlots.values()) clearPendingApprovals(slot);
+        }
     });
 
     attachShortcutHandler(win.webContents);
@@ -330,6 +338,8 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     // Set here rather than as a <webview preload> attribute so pages can't swap it.
     win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
         webPreferences.preload = path.join(__dirname, "guestPreload.js");
+        // The random key the agent's page hooks are stored under (agent/hooksKey.ts).
+        webPreferences.additionalArguments = [...(webPreferences.additionalArguments ?? []), `${AGENT_HOOKS_SWITCH}${AGENT_HOOKS_KEY}`];
         webPreferences.contextIsolation = true;
         webPreferences.nodeIntegration = false;
         // Despite the name, this only makes the preload run in subframes too (Node stays
@@ -651,6 +661,9 @@ ipcMain.handle('settings:update', (_event, patch: unknown) => {
     return next;
 });
 
+// Set when INDUS_APPROVAL_MODE overrides the Approval mode setting for this launch (the UI says so).
+ipcMain.handle('approval-mode:env-override', () => approvalModeEnvOverride());
+
 // "Hide my location" (incognito only; see locationMask.ts).
 ipcMain.handle('location-mask:get', () => getLocationMask());
 
@@ -718,6 +731,8 @@ ipcMain.on('agent:stop', (_event, sessionId: string) => {
     if (slot.currentRun) slot.stopRequested = true;
     slot.runtime.setStopped(true);
     slot.runtime.setPaused(false);
+    // A card the user hasn't answered yet ends with the run: an action counts as denied.
+    clearPendingApprovals(slot);
     getMainWindow()?.webContents.send('agent:done', sessionId, '');
 });
 
@@ -737,57 +752,122 @@ ipcMain.handle('chat-request', async (_event, payload) => {
     }
 });
 
+// Chat Allow/Deny cards (read_page), by chat request: requestId -> card id -> answer.
+const pendingChatApprovals = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
+
+ipcMain.on('chat:approval-response', (_event, requestId: string, id: string, decision: ApprovalDecision) => {
+    pendingChatApprovals.get(requestId)?.get(id)?.(decision === "allow" ? "allow" : "deny");
+});
+
+/**
+ * Streams a chat reply. The model may call chat tools (chatReadPage.ts; a table so more
+ * can be added): their calls are assembled from the stream, run, and sent back with the
+ * results for another round, up to MAX_CHAT_TOOL_ROUNDS. Only text is streamed to the UI.
+ */
 ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const chunkChannel = `chat-stream-chunk-${requestId}`;
     const doneChannel = `chat-stream-done-${requestId}`;
     const sender = event.sender;
+    const send = (channel: string, ...args: unknown[]) => {
+        if (!sender.isDestroyed()) sender.send(channel, ...args);
+    };
+
+    const activeTab = parseChatActiveTab(payload?.activeTab);
+    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab) : [];
+    const approvals = new Map<string, (decision: ApprovalDecision) => void>();
+    pendingChatApprovals.set(requestId, approvals);
+    const denyAll = () => { for (const answer of [...approvals.values()]) answer("deny"); };
+    sender.once("destroyed", denyAll);
+    const ctx: ChatToolContext = {
+        shell: sender,
+        activeTab,
+        incognito: !!configFor(sender)?.incognito,
+        mode: getApprovalMode(),
+        requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
+            if (sender.isDestroyed()) return resolve("deny");
+            approvals.set(request.id, (decision) => {
+                if (!approvals.delete(request.id)) return;
+                send("chat:approval-cleared", requestId, request.id);
+                resolve(decision);
+            });
+            send("chat:approval-request", requestId, request);
+        }),
+    };
+
+    const base = chatPayload(payload, true);
+    // Assistant tool-call messages and tool results from earlier rounds.
+    const followUps: unknown[] = [];
+    let sentText = false;
 
     try {
-        const response = await postLlm(payload?.agentRole, chatPayload(payload, true));
+        for (let round = 0; ; round++) {
+            const canCall = tools.length > 0 && round < MAX_CHAT_TOOL_ROUNDS;
+            const body: Record<string, unknown> = { ...base, messages: [...base.messages, ...followUps] };
+            if (tools.length) {
+                // Kept on the last round (earlier tool calls need their definitions), but no more calls.
+                body.tools = tools.map((t) => t.definition);
+                if (!canCall) body.tool_choice = "none";
+            }
+            const response = await postLlm(payload?.agentRole, body);
 
-        if (!response.ok) {
-            sender.send(doneChannel, { error: true, status: response.status, text: await response.text() });
-            return;
-        }
+            if (!response.ok) {
+                send(doneChannel, { error: true, status: response.status, text: await response.text() });
+                return;
+            }
 
-        // Fall back to plain JSON if the response isn't actually a stream.
-        const contentType = response.headers.get("content-type") || "";
-        if (!response.body || !contentType.includes("text/event-stream")) {
-            sender.send(doneChannel, { error: false, data: { reply: readCompletion(await response.json()).reply } });
-            return;
-        }
+            let text = "";
+            const assembler = new ToolCallAssembler();
+            // Text of an earlier round is already on screen; keep the next round's text apart from it.
+            const emit = (delta: string) => {
+                if (!text && sentText) send(chunkChannel, "\n\n");
+                text += delta;
+                sentText = true;
+                send(chunkChannel, delta);
+            };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-
-            for (const line of lines) {
-                if (!line.startsWith("data: ")) continue;
-                const dataStr = line.slice(6).trim();
-                if (dataStr === "[DONE]") continue;
-                try {
-                    const parsed = JSON.parse(dataStr);
-                    const delta = parsed.choices?.[0]?.delta?.content;
-                    if (typeof delta === "string" && delta) {
-                        sender.send(chunkChannel, delta);
+            const contentType = response.headers.get("content-type") || "";
+            if (!response.body || !contentType.includes("text/event-stream")) {
+                // Not a stream after all: one JSON completion.
+                const message = (await response.json())?.choices?.[0]?.message;
+                if (typeof message?.content === "string" && message.content) emit(message.content);
+                assembler.push(message?.tool_calls);
+            } else {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+                let streamError = "";
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    const parts = splitSseData(buffer + decoder.decode(value, { stream: true }));
+                    buffer = parts.rest;
+                    for (const data of parts.data) {
+                        const delta = readStreamDelta(data);
+                        if (!delta) continue;
+                        if (delta.content) emit(delta.content);
+                        assembler.push(delta.toolCalls);
+                        if (delta.error) streamError = delta.error;
                     }
-                } catch {
-                    // ignore malformed SSE payloads
+                }
+                if (streamError && !assembler.size && !text) {
+                    send(doneChannel, { error: true, status: 0, text: streamError });
+                    return;
                 }
             }
+
+            const calls = assembler.result();
+            if (!calls.length || !canCall) break;
+            followUps.push(assistantToolCallMessage(text, calls), ...(await runChatToolCalls(calls, tools, ctx)));
+            if (sender.isDestroyed()) return;
         }
 
-        sender.send(doneChannel, { error: false });
+        send(doneChannel, { error: false });
     } catch (error: any) {
-        sender.send(doneChannel, { error: true, status: 0, text: error.message });
+        send(doneChannel, { error: true, status: 0, text: error.message });
+    } finally {
+        denyAll();
+        pendingChatApprovals.delete(requestId);
+        if (!sender.isDestroyed()) sender.removeListener("destroyed", denyAll);
     }
 });
 
@@ -864,8 +944,79 @@ type AgentSlot = {
     /** Set by Stop. The stop handler already tells the UI the run is done, so the stopped
      * run must not send its own late `agent:done` — by then a new run may have started. */
     stopRequested: boolean;
+    /** Allow/Deny and takeover cards waiting for the user (see makeApprovalBridge). */
+    pendingApprovals: Map<string, PendingApproval>;
 };
 const agentSlots = new Map<string, AgentSlot>();
+
+// ---- Approval gate and takeover (PLAN.md 1.2; contract in agent/approvalTypes.ts) ----
+type PendingApproval = {
+    kind: AgentApprovalRequest["kind"];
+    /** Ends the request: an action resolves with `decision` ("deny" if none given), a takeover resolves. */
+    finish: (decision?: ApprovalDecision) => void;
+};
+
+/**
+ * The agent's way to ask the user: shows a card in the sidebar conversation `sessionId`
+ * (`agent:approval-request`) and waits for its answer. Stop (the abort signal), the end of
+ * the run and a closed window all end the wait; an unanswered action is then denied.
+ * Every request that ends sends `agent:approval-cleared` so the card goes away.
+ */
+function makeApprovalBridge(sessionId: string, pending: Map<string, PendingApproval>): AgentApprovalBridge {
+    function ask(request: AgentApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+        return new Promise((resolve) => {
+            const win = getMainWindow();
+            if (!win || win.isDestroyed() || signal.aborted) return resolve("deny");
+            const id = request.id;
+            pending.get(id)?.finish("deny");
+            const onAbort = () => finish("deny");
+            const finish = (decision: ApprovalDecision = "deny") => {
+                if (pending.get(id)?.finish !== finish) return;
+                pending.delete(id);
+                signal.removeEventListener("abort", onAbort);
+                const current = getMainWindow();
+                if (current && !current.isDestroyed()) current.webContents.send("agent:approval-cleared", sessionId, id);
+                resolve(decision);
+            };
+            pending.set(id, { kind: request.kind, finish });
+            signal.addEventListener("abort", onAbort, { once: true });
+            win.webContents.send("agent:approval-request", sessionId, request);
+            // Benchmark runs have nobody to click: approve at once. The request was still sent,
+            // so eval mode records it (how often the gate fired, PLAN.md 2.10).
+            if (isEvalMode()) finish("allow");
+        });
+    }
+    return {
+        mode: () => getApprovalMode(),
+        requestApproval: (request, signal) => ask(request, signal),
+        requestTakeover: async (request, signal) => { await ask(request, signal); },
+    };
+}
+
+/** Ends every card the slot's agent is waiting on (Stop, run ended, window closed). */
+function clearPendingApprovals(slot: AgentSlot) {
+    for (const entry of [...slot.pendingApprovals.values()]) entry.finish("deny");
+}
+
+/** Only the main window's UI may answer the agent's cards. */
+function isMainShell(sender: Electron.WebContents) {
+    const win = getMainWindow();
+    return !!win && !win.isDestroyed() && win.webContents.id === sender.id;
+}
+
+ipcMain.on('agent:approval-response', (event, sessionId: string, id: string, decision: ApprovalDecision) => {
+    if (!isMainShell(event.sender)) return;
+    const entry = agentSlots.get(sessionId)?.pendingApprovals.get(id);
+    if (entry?.kind !== "action") return;
+    entry.finish(decision === "allow" ? "allow" : "deny");
+});
+
+ipcMain.on('agent:takeover-done', (event, sessionId: string, id: string) => {
+    if (!isMainShell(event.sender)) return;
+    const entry = agentSlots.get(sessionId)?.pendingApprovals.get(id);
+    if (entry?.kind !== "takeover") return;
+    entry.finish();
+});
 
 /** Calls the UI's agent-tab API (window.__agentTabs, see App.tsx). */
 async function callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T | null> {
@@ -881,7 +1032,10 @@ async function callAgentTabs<T>(method: string, ...args: unknown[]): Promise<T |
 function agentSlotFor(sessionId: string): AgentSlot {
     const existing = agentSlots.get(sessionId);
     if (existing) return existing;
+    const pendingApprovals = new Map<string, PendingApproval>();
+    const approvals = makeApprovalBridge(sessionId, pendingApprovals);
     const runtime = createAgentRuntime({
+        approvals,
         emit: (channel, payload) => getMainWindow()?.webContents.send(channel, sessionId, payload),
         tabs: {
             surface: () => callAgentTabs<AgentTabSurface>("surface", sessionId),
@@ -891,7 +1045,7 @@ function agentSlotFor(sessionId: string): AgentSlot {
             listTabs: async () => (await callAgentTabs<AgentTabInfo[]>("listTabs", sessionId)) ?? [],
         },
     });
-    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false };
+    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals };
     agentSlots.set(sessionId, slot);
     return slot;
 }
@@ -989,6 +1143,8 @@ async function runAgentOnce(slot: AgentSlot, request: AgentRunRequest) {
         sendDone('');
         throw lastError;
     } finally {
+        // Nothing is waiting on a card once the run is over.
+        clearPendingApprovals(slot);
         slot.stopRequested = false;
     }
 }
