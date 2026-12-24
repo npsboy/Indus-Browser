@@ -1236,23 +1236,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
     /**
-     * Runs a script in the page's current main frame. Unlike WebContents.executeJavaScript,
-     * this doesn't wait for the page to finish loading. Returns undefined on error or timeout.
-     */
-    async function runInMainFrame<T>(wc: Electron.WebContents, code: string, timeoutMs: number): Promise<T | undefined> {
-        if (wc.isDestroyed()) return undefined;
-        let timer: NodeJS.Timeout | undefined;
-        const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs); });
-        try {
-            return await Promise.race([wc.mainFrame.executeJavaScript(code) as Promise<T>, timeout]);
-        } catch {
-            return undefined;
-        } finally {
-            clearTimeout(timer);
-        }
-    }
-
-    /**
      * After an action: waits until the agent's page has had no DOM change or navigation
      * for SETTLE_QUIET_MS (counted from `since`, the action's end) and isn't loading,
      * capped at SETTLE_CAP_MS (pageActivity.ts). A page that is already still returns
