@@ -78,25 +78,26 @@ const selectOption = defineTool({
     },
 });
 
-const requestScreenshot = defineTool({
-    name: "request_screenshot",
+const VIEW_MODES = ["text", "screenshot_once", "screenshot_always"] as const;
+/** The old set_mode names, for a model that still uses them. */
+const VIEW_ALIASES: Record<string, (typeof VIEW_MODES)[number]> = { dom: "text", visual: "screenshot_always", screenshot: "screenshot_once" };
+
+/** "Screenshot once", "screenshot-once" and the old mode names are read as the view modes. */
+function viewModeish(v: unknown): unknown {
+    if (typeof v !== "string") return v ?? undefined;
+    const mode = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    return VIEW_ALIASES[mode] ?? mode;
+}
+
+const view = defineTool({
+    name: "view",
     kind: "meta",
-    description: "Get a labelled screenshot of the page with your next step (once). Use it when layout, images, colours or positions matter, or when the page snapshot doesn't explain what's going on.",
+    description: "Choose how you see the page from your next step on. It takes effect at once and can go in the same reply as an action (e.g. a click, then view \"screenshot_once\" to see its effect). \"text\" (default, fastest): a text snapshot of the page every step, no screenshot. \"screenshot_once\": a labelled screenshot with your next step only, when layout, images, colours or positions matter, or the snapshot doesn't explain what's going on. \"screenshot_always\": a labelled screenshot every step, for canvas, game, map or very visual pages; go back to \"text\" once you no longer need it.",
     schema: z.object({
+        mode: z.preprocess(viewModeish, z.enum(VIEW_MODES)).describe("How to see the page: \"text\", \"screenshot_once\" or \"screenshot_always\"."),
         explanation: explanationField("one tiny sentence describing what you need to see."),
     }),
-    toCommand: () => ({ type: "agent:request_screenshot" }),
-});
-
-const setMode = defineTool({
-    name: "set_mode",
-    kind: "meta",
-    description: "Switch how you see the page. \"dom\" (default, fast): a text snapshot of the page each step. \"visual\": a labelled screenshot every step, for canvas/game/map pages or very visual layouts. Switch back to \"dom\" once you no longer need to see the page.",
-    schema: z.object({
-        mode: choice(["dom", "visual"], "The mode to switch to."),
-        explanation: explanationField("one tiny sentence describing why you are switching."),
-    }),
-    toCommand: a => ({ type: "agent:set_mode", mode: a.mode }),
+    toCommand: a => ({ type: "agent:view", mode: a.mode }),
 });
 
 /** Scroll by a fraction of the screen, anchored on the page's centre or on a labelled element. */
@@ -140,8 +141,7 @@ export const LABEL_MODE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     typeTool("Input text into the currently focused field. Click the field first if it is not focused."),
     fill,
     selectOption,
-    requestScreenshot,
-    setMode,
+    view,
     keypressTool(),
     navigateTool({
         url: "The URL to navigate to. Use an existing tab's url to switch to it, or \"back\" to go back.",

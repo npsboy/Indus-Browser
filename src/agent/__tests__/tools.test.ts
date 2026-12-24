@@ -36,7 +36,7 @@ function mistake(registry: ToolRegistry, name: string, args: unknown): string {
 // ── JSON schema generation ────────────────────────────────────────────────────
 
 const LABEL_TOOL_NAMES = [
-    "click", "type", "fill", "select_option", "request_screenshot", "set_mode", "keypress", "navigate",
+    "click", "type", "fill", "select_option", "view", "keypress", "navigate",
     "scroll", "wait", "request_takeover", "warn", "write_notes", "read_notes", "read_page", "final_answer",
 ];
 const GRID_TOOL_NAMES = [
@@ -97,12 +97,12 @@ test("label mode schemas: required fields and types match the tools' contract", 
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "select_option").required, ["label", "option"]);
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "scroll").required, ["direction"]);
     assert.deepEqual((paramsOf(LABEL_MODE_REGISTRY, "scroll").properties.direction as { enum: string[] }).enum, ["up", "down", "left", "right"]);
-    assert.deepEqual((paramsOf(LABEL_MODE_REGISTRY, "set_mode").properties.mode as { enum: string[] }).enum, ["dom", "visual"]);
+    assert.deepEqual((paramsOf(LABEL_MODE_REGISTRY, "view").properties.mode as { enum: string[] }).enum, ["text", "screenshot_once", "screenshot_always"]);
+    assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "view").required, ["mode"]);
     assert.deepEqual((paramsOf(LABEL_MODE_REGISTRY, "write_notes").properties.mode as { enum: string[] }).enum, ["append", "replace", "edit"]);
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "write_notes").required, ["text"]);
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "read_page").required, []);
     assert.equal((paramsOf(LABEL_MODE_REGISTRY, "read_page").properties.max_words as { type: string }).type, "integer");
-    assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "request_screenshot").required, []);
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "wait").required, ["seconds"]);
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "final_answer").required, ["answer"]);
     // Scroll and wait don't change anything worth approving, so they carry no risk flag.
@@ -143,7 +143,7 @@ test("arguments may come as an object, or be left out for tools without required
     const outcome = LABEL_MODE_REGISTRY.parseCall({ name: "click", arguments: { label: "12" } }, "", ctx);
     assert.equal(outcome.status, "ok");
     assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "read_notes", arguments: "" }, "", ctx).status, "ok");
-    assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "request_screenshot" }, "", ctx).status, "ok");
+    assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "read_page" }, "", ctx).status, "ok");
 });
 
 test("invalid arguments are mistakes that name the field", () => {
@@ -153,7 +153,8 @@ test("invalid arguments are mistakes that name the field", () => {
     assert.match(mistake(LABEL_MODE_REGISTRY, "type", { text: "hi", press_enter: "maybe" }), /press_enter:/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "fill", { label: "3" }), /text: missing/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "scroll", { direction: "sideways" }), /direction:/);
-    assert.match(mistake(LABEL_MODE_REGISTRY, "set_mode", { mode: "xray" }), /mode:/);
+    assert.match(mistake(LABEL_MODE_REGISTRY, "view", { mode: "xray" }), /mode:/);
+    assert.match(mistake(LABEL_MODE_REGISTRY, "view", {}), /invalid arguments for view \(mode:/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "write_notes", { text: "x", mode: "prepend" }), /mode:/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "wait", {}), /seconds: missing/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "read_page", { max_words: 2.5 }), /max_words:/);
@@ -246,8 +247,14 @@ test("wait, keypress and the meta / end tools", () => {
     assert.deepEqual(label("read_notes", {}), { type: "agent:read_notes" });
     assert.deepEqual(label("read_page", {}), { type: "agent:read_page", wholePage: false });
     assert.deepEqual(label("read_page", { max_words: "300", whole_page: "true" }), { type: "agent:read_page", maxWords: 300, wholePage: true });
-    assert.deepEqual(label("request_screenshot", {}), { type: "agent:request_screenshot" });
-    assert.deepEqual(label("set_mode", { mode: "Visual" }), { type: "agent:set_mode", mode: "visual" });
+    assert.deepEqual(label("view", { mode: "text" }), { type: "agent:view", mode: "text" });
+    assert.deepEqual(label("view", { mode: "screenshot_once" }), { type: "agent:view", mode: "screenshot_once" });
+    assert.deepEqual(label("view", { mode: " Screenshot_Always " }), { type: "agent:view", mode: "screenshot_always" });
+    // Loose spellings and the old set_mode names still work.
+    assert.deepEqual(label("view", { mode: "screenshot once" }), { type: "agent:view", mode: "screenshot_once" });
+    assert.deepEqual(label("view", { mode: "Screenshot-Always" }), { type: "agent:view", mode: "screenshot_always" });
+    assert.deepEqual(label("view", { mode: "visual" }), { type: "agent:view", mode: "screenshot_always" });
+    assert.deepEqual(label("view", { mode: "dom" }), { type: "agent:view", mode: "text" });
     assert.deepEqual(label("request_takeover", { reason: "  " }), { type: "agent:request_takeover", reason: "Please complete this step yourself." });
     assert.deepEqual(label("request_takeover", { reason: "Sign in" }), { type: "agent:request_takeover", reason: "Sign in" });
     assert.deepEqual(label("warn", { message: "Payment next" }), { type: "agent:warn", message: "Payment next" });
@@ -259,7 +266,7 @@ test("each tool's kind decides how the loop runs it", () => {
     assert.deepEqual(kinds, {
         click: "action", type: "action", fill: "action", select_option: "action", keypress: "action",
         navigate: "action", scroll: "action", wait: "action",
-        request_screenshot: "meta", set_mode: "meta", request_takeover: "meta", write_notes: "meta", read_notes: "meta", read_page: "meta",
+        view: "meta", request_takeover: "meta", write_notes: "meta", read_notes: "meta", read_page: "meta",
         warn: "end", final_answer: "end",
     });
     const outcome = call(LABEL_MODE_REGISTRY, "write_notes", { text: "x" });
@@ -281,7 +288,7 @@ test("grid scroll: row / column counts become wheel deltas", () => {
 });
 
 test("grid mode has no label-only tools", () => {
-    for (const name of ["fill", "select_option", "set_mode", "request_screenshot"]) {
+    for (const name of ["fill", "select_option", "view", "set_mode", "request_screenshot"]) {
         assert.match(mistake(GRID_MODE_REGISTRY, name, {}), /there is no tool named/);
     }
 });

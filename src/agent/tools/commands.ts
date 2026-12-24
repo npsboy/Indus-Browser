@@ -37,14 +37,15 @@ export type NotesMode = "append" | "replace" | "edit";
 export type WriteNotesCommand = { type: "agent:write_notes"; text: string; mode: NotesMode; find?: string };
 export type ReadNotesCommand = { type: "agent:read_notes" };
 export type ReadPageCommand = { type: "agent:read_page"; maxWords?: number; wholePage: boolean };
-export type RequestScreenshotCommand = { type: "agent:request_screenshot" };
-export type SetModeCommand = { type: "agent:set_mode"; mode: "dom" | "visual" };
+/** How the agent sees the page from its next step on (replaces request_screenshot + set_mode, PLAN.md 2.5). */
+export type ViewMode = "text" | "screenshot_once" | "screenshot_always";
+export type ViewCommand = { type: "agent:view"; mode: ViewMode };
 export type RequestTakeoverCommand = { type: "agent:request_takeover"; reason: string };
 
 /** Meta tools: no page action, no approval gate, no settle wait; they run at once. */
 export type MetaCommand =
     | WriteNotesCommand | ReadNotesCommand | ReadPageCommand
-    | RequestScreenshotCommand | SetModeCommand | RequestTakeoverCommand;
+    | ViewCommand | RequestTakeoverCommand;
 
 export type FinalAnswerCommand = { type: "agent:final_answer"; text: string };
 export type WarnCommand = { type: "agent:warn"; message: string };

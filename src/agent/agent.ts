@@ -50,7 +50,8 @@ const TOOL_REGISTRY = TARGETING_MODE === "labels" ? LABEL_MODE_REGISTRY : GRID_M
  * How the agent sees the page (label targeting only; grid mode always uses screenshots):
  * - "dom":    a text snapshot of the page (labelled elements + visible text), no screenshot. Default.
  * - "visual": a labelled screenshot every step, plus the element list.
- * In DOM mode the agent can ask for a one-off screenshot (request_screenshot) or switch modes (set_mode).
+ * The agent picks with the view tool: "text" = dom, "screenshot_always" = visual, and
+ * "screenshot_once" = a screenshot with the next step only, in DOM mode.
  */
 type ObservationMode = "dom" | "visual";
 const DEFAULT_OBSERVATION_MODE: ObservationMode = "dom";
@@ -803,10 +804,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     /** One line telling the agent which observation mode it's in and how to change it. Label mode only. */
     function modeContext(hasImage: boolean): string {
         if (TARGETING_MODE !== "labels") return "";
-        if (observationMode === "visual") return `\nMode: visual (labelled screenshot every step). Call set_mode "dom" to go back to the faster text snapshot once you don't need to see the page.`;
+        if (observationMode === "visual") return `\nView: screenshot_always (labelled screenshot every step). Call view "text" to go back to the faster text snapshot once you don't need to see the page.`;
         return hasImage
-            ? `\nMode: DOM. This step includes the screenshot you asked for (this time only).`
-            : `\nMode: DOM (text snapshot, no screenshot). Call request_screenshot to see the page once, or set_mode "visual" for a screenshot every step.`;
+            ? `\nView: text. This step includes the screenshot you asked for (this time only).`
+            : `\nView: text (text snapshot, no screenshot). Call view "screenshot_once" to see the page once, or view "screenshot_always" for a screenshot every step.`;
     }
 
     async function GetAction(userPrompt:string, imageurl:string, currentUrl?: string, openTabs?: AgentTabInfo[], elements?: LabeledElement[], scrollPosition?: ScrollPosition, overallRequest?: string, screenNote?: string, domText?: string){
@@ -1114,7 +1115,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     let currentLabels: LabelMap = new Map();
     /** How the agent sees the page; see ObservationMode. Reset at the start of each run. */
     let observationMode: ObservationMode = DEFAULT_OBSERVATION_MODE;
-    /** Set by request_screenshot: the next agent call gets a screenshot even in DOM mode. */
+    /** Set by view "screenshot_once": the next agent call gets a screenshot even in DOM mode. */
     let screenshotNextCall = false;
 
     /** Sets the mode and tells the sidebar, which shows each switch (and the mode a run starts in) as a line. */
@@ -1146,29 +1147,25 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             explanation: "Read the page's text.",
             announce: true,
         }),
-        "agent:request_screenshot": async () => {
-            screenshotNextCall = true;
-            // The sidebar shows the one-off screenshot like a mode switch.
-            if (observationMode !== "visual") emit("agent:mode", "screenshot");
-            return {
-                result: observationMode === "visual"
-                    ? "you're in visual mode, so every step already has a screenshot"
-                    : "your next step includes a screenshot (this time only)",
-                parameters: {},
-                explanation: "Asked to see the page.",
-                announce: true,
-            };
-        },
-        "agent:set_mode": async cmd => {
-            setObservationMode(cmd.mode);
-            return {
-                result: cmd.mode === "visual"
-                    ? "visual mode: every step now has a labelled screenshot"
-                    : "DOM mode: steps now have a text snapshot of the page, no screenshot",
-                parameters: { mode: cmd.mode },
-                explanation: "Changed how I see the page.",
-                announce: true,
-            };
+        // One tool for how the next steps see the page (PLAN.md 2.5): takes effect from the next observation.
+        "agent:view": async cmd => {
+            const parameters = { mode: cmd.mode };
+            if (cmd.mode === "screenshot_once") {
+                if (observationMode === "visual") {
+                    return { result: "you already get a screenshot every step (screenshot_always); use view \"text\" to go back to the text snapshot", parameters, explanation: "Asked to see the page.", announce: true };
+                }
+                screenshotNextCall = true;
+                // The sidebar shows the one-off screenshot like a mode switch.
+                emit("agent:mode", "screenshot");
+                return { result: "your next step includes a screenshot (this time only)", parameters, explanation: "Asked to see the page.", announce: true };
+            }
+            if (cmd.mode === "screenshot_always") {
+                setObservationMode("visual");
+                return { result: "every step now has a labelled screenshot; use view \"text\" to go back once you don't need it", parameters, explanation: "Changed how I see the page.", announce: true };
+            }
+            screenshotNextCall = false;
+            setObservationMode("dom");
+            return { result: "steps now have a text snapshot of the page, no screenshot", parameters, explanation: "Changed how I see the page.", announce: true };
         },
         // The takeover shows its own lines in the sidebar.
         "agent:request_takeover": async cmd => ({
