@@ -18,14 +18,47 @@ export type LlmMessage = {
 
 export type ToolCall = { name: string; arguments: string };
 
+/** Token usage of one finished LLM call, as OpenRouter reports it (`usage` may be null). */
+export type LlmUsageEvent = { role: AgentRole; ok: boolean; status: number; usage: any };
+
+const usageListeners = new Set<(event: LlmUsageEvent) => void>();
+
+/**
+ * Registers a listener told about every non-streaming postLlm response (role + OpenRouter
+ * `usage`, which includes `cost`). Used by the benchmark (src/evalMode.ts). Returns an unsubscribe.
+ * With no listeners registered, postLlm behaves exactly as before.
+ */
+export function onLlmUsage(listener: (event: LlmUsageEvent) => void): () => void {
+    usageListeners.add(listener);
+    return () => usageListeners.delete(listener);
+}
+
+function reportUsage(agentRole: AgentRole, response: Response) {
+    if (usageListeners.size === 0) return;
+    const notify = (usage: any) => {
+        for (const listener of usageListeners) {
+            try { listener({ role: agentRole, ok: response.ok, status: response.status, usage }); } catch { /* listener's problem */ }
+        }
+    };
+    // Streams are not read here (the caller consumes them); report the call without usage.
+    if (!(response.headers.get("content-type") || "").includes("application/json")) {
+        notify(null);
+        return;
+    }
+    // A clone, so the caller's body is untouched.
+    response.clone().json().then((data) => notify(data?.usage ?? null), () => notify(null));
+}
+
 /** Sends `payload` (an OpenRouter request body, without `model`) for `agentRole`. */
-export function postLlm(agentRole: AgentRole, payload: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
-    return fetch(BACKEND_URL, {
+export async function postLlm(agentRole: AgentRole, payload: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+    const response = await fetch(BACKEND_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ agentRole, payload }),
         signal,
     });
+    reportUsage(agentRole, response);
+    return response;
 }
 
 /**

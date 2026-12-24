@@ -8,6 +8,10 @@ import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, t
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
 import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, attachShieldsToGuest, blockedCountFor, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { prepareEvalMode, startEvalMode } from "./evalMode";
+
+// Benchmark mode (eval/run.js sets INDUS_EVAL); does nothing otherwise. Must run before app is ready.
+prepareEvalMode();
 
 const APP_URL = "http://localhost:5173";
 
@@ -619,6 +623,18 @@ app.whenReady().then(() => {
     applyNetworkSettings();
     startFilterEngine();
     createWindow();
+    startEvalMode({
+        runAgent,
+        stopAgent: (sessionId) => {
+            const slot = agentSlots.get(sessionId);
+            if (!slot) return;
+            if (slot.currentRun) slot.stopRequested = true;
+            slot.runtime.setStopped(true);
+            slot.runtime.setPaused(false);
+        },
+        callAgentTabs,
+        partition: BROWSER_PARTITION,
+    });
 });
 
 // ---- Settings & Shields ----------------------------------------------------
