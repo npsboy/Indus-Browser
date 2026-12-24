@@ -2045,6 +2045,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     const MAX_SUPERVISOR_INTERVENTIONS_PER_TASK = 3;
     /** Steps to let a refined prompt run before the repetition check may fire again. */
     const SUPERVISOR_COOLDOWN_STEPS = 4;
+    /** Unusable model replies in a row (no tool call, bad JSON, unknown tool) before the run fails. */
+    const MAX_CONSECUTIVE_MISTAKES = 3;
     /** How many times a final answer can be sent back as unfinished before it's accepted anyway. */
     const MAX_COMPLETION_REJECTIONS = 2;
 
@@ -2324,6 +2326,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 let taskStartTime = Date.now();
                 let budgetExtensions = 0;
                 let lastScreenshot: string | undefined;
+                let consecutiveMistakes = 0;
 
                 while (true) {
                     try {
@@ -2402,20 +2405,47 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                         let tool = response?.tool || null;
                         console.log("Agent selected tool:", tool);
 
+                        // Model mistakes (no tool call, malformed arguments, unknown tool, bad
+                        // coordinates) are fed back as the step's result so it can correct itself
+                        // (PLAN.md 2.7). Only a run of them in a row ends the run.
+                        let mistake: string | null = null;
                         let tool_arguments: any = {};
-                        if (tool?.arguments) {
-                            tool_arguments = typeof tool.arguments === "string"
-                                ? JSON.parse(tool.arguments)
-                                : tool.arguments;
+                        let cmd: any;
+                        if (!tool) {
+                            mistake = `failed: your reply had no tool call${response.reply ? ` (you wrote: ${JSON.stringify(response.reply.slice(0, 200))})` : ""}. Every step must be exactly one tool call.`;
+                        } else {
+                            try {
+                                if (tool.arguments) {
+                                    tool_arguments = typeof tool.arguments === "string" ? JSON.parse(tool.arguments) : tool.arguments;
+                                }
+                                if (!tool_arguments || typeof tool_arguments !== "object" || Array.isArray(tool_arguments)) {
+                                    throw new Error("arguments must be a JSON object");
+                                }
+                            } catch (error) {
+                                tool_arguments = {};
+                                mistake = `failed: the arguments of ${tool.name} were not valid JSON (${error instanceof Error ? error.message : String(error)}). Send the call again with a valid JSON object.`;
+                            }
+                            if (!mistake) {
+                                try {
+                                    cmd = TARGETING_MODE === "labels"
+                                        ? getLabelCommand(tool, elements, winW, winH)
+                                        : getCommand(tool, winW, winH, ssW, ssH);
+                                    if (!cmd) mistake = `failed: there is no tool named ${JSON.stringify(tool.name)}. Use one of the tools you were given.`;
+                                } catch (error) {
+                                    mistake = `failed: ${error instanceof Error ? error.message : String(error)}`;
+                                }
+                            }
                         }
-
-                        let cmd = TARGETING_MODE === "labels"
-                            ? getLabelCommand(tool, elements, winW, winH)
-                            : getCommand(tool, winW, winH, ssW, ssH);
-
-                        if (!cmd) {
-                            throw new Error(`Unknown tool name: ${tool?.name}`);
+                        if (mistake) {
+                            consecutiveMistakes++;
+                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${mistake}`);
+                            if (consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
+                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${mistake})`);
+                            }
+                            past_actions.push({ tool: tool?.name ?? "(none)", parameters: {}, explanation: "Invalid step.", result: mistake });
+                            continue;
                         }
+                        consecutiveMistakes = 0;
 
                         // An inline `note` on an action goes straight into the notepad, so the agent can
                         // record what it saw on this screen without spending a step on write_notes.
