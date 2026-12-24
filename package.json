@@ -4,7 +4,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc && robocopy src\\agent\\prompts dist\\agent\\prompts /E /NFL /NDL /NJH /NJS & exit 0",
+    "build": "node scripts/build.js",
     "start": "npm run build && electron dist/main.js"
   },
   "keywords": [],
