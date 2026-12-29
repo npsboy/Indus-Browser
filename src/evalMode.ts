@@ -203,7 +203,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
         addUsage(current, event);
         const cost = current.costUsd;
         if (runCost + cost >= cfg.maxCostUsd) abortForBudget?.();
-        if (event.role === "agent") current.onAgentTurn();
+        if (event.role === "agent" || event.role === "agent_strong") current.onAgentTurn();
     });
 
     const runLoop = monitorEventLoopDelay({ resolution: 10 });
@@ -280,7 +280,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
         let lastHash: string | null = null;
         usage.onAgentTurn = () => {
             // Page state each time the agent model answered (2.8: does the text+URL hash change between turns?).
-            const turn = usage.calls.agent ?? 0;
+            const turn = (usage.calls.agent ?? 0) + (usage.calls.agent_strong ?? 0); // Loop escalation turns (2.8) count as turns too.
             void (async () => {
                 const surface = await deps.callAgentTabs<AgentTabSurface>("surface", sessionId);
                 const wc = surface?.mode === "webview" && surface.wcId ? webContents.fromId(surface.wcId) : undefined;
