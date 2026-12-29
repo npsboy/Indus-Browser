@@ -12,10 +12,17 @@ export const noteField = () => optText("Optional. A fact to save in your notepad
 /** Shared by every page-changing action: the model flags actions it judges sensitive, so the approval gate can ask the user. */
 export const riskField = () => optRisk("Set true if this action may be sensitive or hard to undo: spending money, placing an order, sending a message or email, deleting something, changing account or security settings, or sharing personal data. The user may be asked to approve it first.");
 
-export const explanationField = (description: string) => optText(description);
+/**
+ * Only for actions that may need approval (those with `risk`): a short reason the user sees on the approval
+ * card as "Agent says", under the exact action line. Not asked for on routine calls.
+ */
+export const reasonField = () => optText("Only when you set risk to true: one short sentence telling the user why this action is needed, shown to them if they are asked to approve it. Leave it out on every other call.");
 
-/** The model's own risk flag, only when it set one (the gate reads a missing flag as "not flagged"). */
-export const riskOf = (risk: boolean | undefined) => (risk === undefined ? {} : { risk });
+/** The model's own risk flag and reason, only when it set them (the gate reads a missing flag as "not flagged"). */
+export const riskOf = (risk: boolean | undefined, reason?: string) => ({
+    ...(risk === undefined ? {} : { risk }),
+    ...(reason !== undefined && reason.trim() !== "" ? { reason: reason.trim() } : {}),
+});
 
 export function typeTool(description: string): ToolDefinition {
     return defineTool({
@@ -25,11 +32,11 @@ export function typeTool(description: string): ToolDefinition {
         schema: z.object({
             text: text("The text to input."),
             press_enter: optFlag("Press Enter after typing, e.g. to submit a search. Defaults to false."),
-            explanation: explanationField("one tiny sentence describing what you just typed."),
             note: noteField(),
             risk: riskField(),
+            reason: reasonField(),
         }),
-        toCommand: a => ({ type: "agent:type", text: a.text, pressEnter: a.press_enter === true, ...riskOf(a.risk) }),
+        toCommand: a => ({ type: "agent:type", text: a.text, pressEnter: a.press_enter === true, ...riskOf(a.risk, a.reason) }),
     });
 }
 
@@ -40,11 +47,11 @@ export function keypressTool(): ToolDefinition {
         description: "Simulate a key press.",
         schema: z.object({
             key: text("The key to press. Use special names for non-character keys, e.g. 'Enter', 'Tab', 'ArrowDown'."),
-            explanation: explanationField("one tiny sentence describing what you just did with the key press."),
             note: noteField(),
             risk: riskField(),
+            reason: reasonField(),
         }),
-        toCommand: a => ({ type: "agent:keypress", key: a.key, ...riskOf(a.risk) }),
+        toCommand: a => ({ type: "agent:keypress", key: a.key, ...riskOf(a.risk, a.reason) }),
     });
 }
 
@@ -56,12 +63,12 @@ export function navigateTool(texts: { url: string; newTab: string }): ToolDefini
         schema: z.object({
             url: text(texts.url),
             new_tab: optFlag(texts.newTab),
-            explanation: explanationField("one tiny sentence describing why you are navigating there."),
             note: noteField(),
             risk: riskField(),
+            reason: reasonField(),
         }),
         // Left out means a new tab (or switching to the tab that already shows the URL).
-        toCommand: a => ({ type: "agent:navigate", url: a.url, newTab: a.new_tab !== false, ...riskOf(a.risk) }),
+        toCommand: a => ({ type: "agent:navigate", url: a.url, newTab: a.new_tab !== false, ...riskOf(a.risk, a.reason) }),
     });
 }
 
@@ -72,7 +79,6 @@ export function waitTool(): ToolDefinition {
         description: "Wait a number of seconds (at most 30), then look at the page again. After each action the page is already given time to settle, so only use this when it needs longer: right after an action whose effect takes time, e.g. after your move in a board game, to let the opponent reply; or while something is still loading or playing. Call it again if the page still needs time.",
         schema: z.object({
             seconds: num("Seconds to wait, from 0 to 30 (longer waits are cut to 30)."),
-            explanation: explanationField("one tiny sentence describing why you need to wait."),
             note: noteField(),
         }),
         toCommand: a => ({ type: "agent:wait", seconds: a.seconds }),
@@ -112,7 +118,6 @@ export function writeNotesTool(texts: { description: string; text: string; mode:
             text: text(texts.text),
             mode: optChoice(["append", "replace", "edit"], texts.mode),
             find: optText("Only for mode \"edit\": the exact text in your notepad to overwrite, copied character for character. Include enough of it to be unique (e.g. a whole line)."),
-            explanation: explanationField("one tiny sentence describing what you are noting down."),
         }),
         toCommand: a => ({ type: "agent:write_notes", text: a.text, mode: a.mode ?? "append", ...(a.find !== undefined ? { find: a.find } : {}) }),
     });
@@ -126,7 +131,6 @@ export function readPageTool(texts: { description: string; maxWords: string; who
         schema: z.object({
             max_words: optInt(texts.maxWords),
             whole_page: optFlag(texts.wholePage),
-            explanation: explanationField("one tiny sentence describing why you are reading the page."),
         }),
         toCommand: a => ({ type: "agent:read_page", ...(a.max_words !== undefined ? { maxWords: a.max_words } : {}), wholePage: a.whole_page === true }),
     });
@@ -151,7 +155,6 @@ export function planTool(): ToolDefinition {
         description: "Write or update your checklist for a task with several steps or items. Send the WHOLE list each time: the first time to plan, later to tick items off (done: true) or revise them. It takes effect at once, can go in the same reply as an action, is shown to you every step and to the user as progress. Skip it for simple tasks.",
         schema: z.object({
             items: checklistItems("The checklist, in order: short items, each with done true once finished."),
-            explanation: explanationField("one tiny sentence describing what changed in the plan."),
         }),
         toCommand: a => ({ type: "agent:plan", items: a.items.map(i => ({ text: i.text, done: i.done === true })) }),
     });

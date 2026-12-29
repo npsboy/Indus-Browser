@@ -12,8 +12,10 @@ import type { ApprovalMode } from "./safety";
 export type ActionApprovalRequest = {
     id: string;
     kind: "action";
-    /** One line for the card, e.g. `Click "Place your order"`. */
+    /** One code-written line for the card, e.g. `Click "Place order" on amazon.com`. */
     summary: string;
+    /** The model's own short reason, shown below the summary as "Agent says"; never replaces it. */
+    agentReason?: string;
     /** Why the gate fired, in plain words. */
     reasons: string[];
     tool: string;

@@ -6,8 +6,8 @@ import { z } from "zod";
 import { createToolRegistry, defineTool, type ToolDefinition } from "./registry";
 import { optText, text, toNumberIfFinite } from "./fields";
 import {
-    explanationField, finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
-    requestTakeoverTool, riskField, riskOf, typeTool, waitTool, warnTool, writeNotesTool,
+    finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
+    reasonField, requestTakeoverTool, riskField, riskOf, typeTool, waitTool, warnTool, writeNotesTool,
 } from "./common";
 import { clampClickCount } from "./labelTools";
 
@@ -59,9 +59,9 @@ const click = defineTool({
         x: text("The column no of the element to click."),
         y: text("The row no of the element to click."),
         click_count: optText("The number of times to click. Can be 1 for a single click, 2 for a double click, etc."),
-        explanation: explanationField("one tiny sentence describing what you just clicked."),
         note: noteField(),
         risk: riskField(),
+        reason: reasonField(),
     }),
     toCommand: (a, ctx) => {
         const shot = resolveScreenshotPoint(a.x, a.y, ctx.ssW, ctx.ssH);
@@ -70,7 +70,7 @@ const click = defineTool({
             x: Math.round(shot.x * (ctx.winW / ctx.ssW)),
             y: Math.round(shot.y * (ctx.winH / ctx.ssH)),
             clickCount: clampClickCount(toNumberIfFinite(a.click_count) ?? 1),
-            ...riskOf(a.risk),
+            ...riskOf(a.risk, a.reason),
         };
     },
 });
@@ -84,7 +84,6 @@ const scroll = defineTool({
         y: text("The row no to anchor the scrolling to."),
         delta_x: optText("The no of columns to scroll by. Can be positive or negative. Horizontal scrolling is not used much."),
         delta_y: text("The no of rows to scroll by. Can be positive or negative."),
-        explanation: explanationField("one tiny sentence describing why you are scrolling there."),
         note: noteField(),
     }),
     toCommand: (a, ctx) => {

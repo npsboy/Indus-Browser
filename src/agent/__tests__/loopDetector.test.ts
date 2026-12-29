@@ -29,8 +29,8 @@ const sameClicks = (n: number, page = dom("[1] button \"Save\"")): Step[] =>
 // ---- Action identity ----
 
 test("actionKey: same element and arguments match, whatever the label number or wording", () => {
-    const a = actionKey("click", { label: "4", element: 'button "Save" (expanded)', explanation: "Save it", risk: true });
-    const b = actionKey("click", { label: "9", element: 'button "Save"', explanation: "Trying again", note: "n" });
+    const a = actionKey("click", { label: "4", element: 'button "Save" (expanded)', reason: "Save it", risk: true });
+    const b = actionKey("click", { label: "9", element: 'button "Save"', reason: "Trying again", note: "n" });
     assert.equal(a, b);
     assert.equal(actionKey("fill", { label: "2", element: 'input "Name" value="Al"', text: "Bo" }), actionKey("fill", { label: "3", element: 'input "Name" value=""', text: "Bo" }));
     assert.notEqual(actionKey("fill", { element: 'input "Name"', text: "Bo" }), actionKey("fill", { element: 'input "Name"', text: "Cy" }));
@@ -38,7 +38,7 @@ test("actionKey: same element and arguments match, whatever the label number or 
 });
 
 test("actionKey: targetless actions compare tool and arguments (order doesn't matter); takeovers by tool only", () => {
-    assert.equal(actionKey("navigate", { url: "http://a", new_tab: true }), actionKey("navigate", { new_tab: true, url: "http://a", explanation: "x" }));
+    assert.equal(actionKey("navigate", { url: "http://a", new_tab: true }), actionKey("navigate", { new_tab: true, url: "http://a", reason: "x" }));
     assert.notEqual(actionKey("keypress", { key: "Enter" }), actionKey("keypress", { key: "Tab" }));
     assert.equal(actionKey("click", { label: "7" }), "click #7"); // Label not on screen: no element known.
     assert.equal(actionKey("request_takeover", { reason: "Please sign in" }), actionKey("request_takeover", { reason: "Sign in, then click Done" }));

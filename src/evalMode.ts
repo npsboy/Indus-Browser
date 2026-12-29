@@ -251,6 +251,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             if (channel === "agent:done") { answer = typeof payload === "string" ? payload : ""; if (answer) live({ type: "answer", text: answer }); doneResolve(); }
             else if (channel === "agent:warn" && typeof payload === "string") { warnings.push(payload); live({ type: "warn", text: payload }); }
             else if (channel === "agent:action" && typeof payload === "string") live({ type: "action", text: payload });
+            else if (channel === "agent:narration" && typeof payload === "string") live({ type: "narration", text: payload });
             else if (channel === "agent:approval-request" && payload && typeof payload === "object") {
                 const r = payload as any;
                 approvals.push({ kind: String(r.kind), summary: r.summary ?? r.reason, reasons: r.reasons, alwaysOn: r.alwaysOn });

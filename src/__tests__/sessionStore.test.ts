@@ -222,3 +222,15 @@ test("conversation helpers: route, chat turns since the agent, chat history", ()
     assert.equal(withViewMode([{ role: "view", text: "dom" }], "dom").length, 1);
     assert.equal(withViewMode([{ role: "view", text: "dom" }], "visual").length, 2);
 });
+
+test("narration messages count as agent activity and reach the chat model's history", () => {
+    const msgs: DisplayMessage[] = [
+        { role: "user", text: "find a kettle" },
+        { role: "narration", text: "Starting with a search." },
+        { role: "agent", text: 'Click "Search" → page changed' },
+    ];
+    assert.equal(lastRoute(msgs), "agent");
+    assert.deepEqual(chatTurnsSinceAgent([...msgs, { role: "reply", text: "Done" }]), []);
+    const history = chatHistoryFor([...msgs, { role: "reply", text: "Done" }]);
+    assert.match(history[1].content, /Starting with a search\. → Click "Search" → page changed/);
+});

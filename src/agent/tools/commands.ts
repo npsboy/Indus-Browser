@@ -4,8 +4,11 @@
  * loop (end tools) consume them. Replaces the old, unused `AgentCommand` type.
  */
 
-/** The model's own "this may be sensitive" flag, read by the approval gate (PLAN.md 1.2). */
-type Risky = { risk?: boolean };
+/**
+ * The model's own "this may be sensitive" flag, read by the approval gate (PLAN.md 1.2), and its optional
+ * short `reason` for such an action, shown on the approval card under the code-written action line (2.11).
+ */
+type Risky = { risk?: boolean; reason?: string };
 
 export type ClickCommand = Risky & {
     type: "agent:click";
