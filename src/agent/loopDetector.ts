@@ -159,11 +159,11 @@ function stableJson(value: unknown): string {
  * One call's identity for "same action on the same target": the tool, the element it hit (labels
  * are renumbered every step, so by the element's description) or its label if none is known, and
  * its other arguments (the text typed, the key, the URL, coordinates in grid mode). The model's
- * wording (explanation, note, risk) and takeover reasons don't count.
+ * wording (reason, note, risk) and takeover reasons don't count.
  */
 export function actionKey(tool: string, params: Record<string, unknown>): string {
     if (tool === "request_takeover") return tool;
-    const { explanation: _e, note: _n, risk: _r, label, element, ...rest } = params;
+    const { reason: _e, note: _n, risk: _r, label, element, ...rest } = params;
     const target = typeof element === "string" ? stableElementKey(element) : label !== undefined ? `#${String(label)}` : "";
     const args = Object.keys(rest).length > 0 ? stableJson(rest) : "";
     return [tool, target, args].filter(Boolean).join(" ");

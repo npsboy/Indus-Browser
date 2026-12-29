@@ -1127,6 +1127,9 @@ function recordAgentEvent(sessionId: string, channel: string, payload: unknown) 
         case "agent:action":
             if (text) sessionStore.appendMessages(sessionId, { role: "agent", text: payload as string });
             break;
+        case "agent:narration":
+            if (text) sessionStore.appendMessages(sessionId, { role: "narration", text });
+            break;
         case "agent:warn":
             if (text) sessionStore.appendMessages(sessionId, { role: "warning", text });
             break;

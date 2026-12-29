@@ -90,7 +90,7 @@ function paramsOf(registry: ToolRegistry, name: string) {
 test("label mode schemas: required fields and types match the tools' contract", () => {
     const click = paramsOf(LABEL_MODE_REGISTRY, "click");
     assert.deepEqual(click.required, ["label"]);
-    assert.deepEqual(Object.keys(click.properties), ["label", "click_count", "explanation", "note", "risk"]);
+    assert.deepEqual(Object.keys(click.properties), ["label", "click_count", "note", "risk", "reason"]);
     assert.equal((click.properties.click_count as { type: string }).type, "integer");
     assert.equal((click.properties.risk as { type: string }).type, "boolean");
     assert.deepEqual(paramsOf(LABEL_MODE_REGISTRY, "fill").required, ["label", "text"]);
@@ -159,7 +159,7 @@ test("invalid arguments are mistakes that name the field", () => {
     assert.match(mistake(LABEL_MODE_REGISTRY, "wait", {}), /seconds: missing/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "read_page", { max_words: 2.5 }), /max_words:/);
     assert.match(mistake(LABEL_MODE_REGISTRY, "final_answer", {}), /answer: missing/);
-    assert.match(mistake(LABEL_MODE_REGISTRY, "click", { label: "12", explanation: { a: 1 } }), /explanation:/);
+    assert.match(mistake(LABEL_MODE_REGISTRY, "click", { label: "12", reason: { a: 1 } }), /reason:/);
 });
 
 test("a label that isn't on screen is a failed step, not a mistake", () => {
@@ -294,4 +294,26 @@ test("grid mode has no label-only tools", () => {
     for (const name of ["fill", "select_option", "view", "set_mode", "request_screenshot"]) {
         assert.match(mistake(GRID_MODE_REGISTRY, name, {}), /there is no tool named/);
     }
+});
+
+// ── Narration (PLAN.md 2.11): no per-call explanation; `reason` only where `risk` is ──────────
+
+for (const [mode, registry] of [["label", LABEL_MODE_REGISTRY], ["grid", GRID_MODE_REGISTRY]] as const) {
+    test(`${mode} mode: no tool takes an explanation; reason sits next to risk on the gated actions only`, () => {
+        for (const spec of registry.specs) {
+            const props = spec.function.parameters.properties;
+            assert.ok(!("explanation" in props), `${spec.function.name}: no explanation`);
+            assert.equal("reason" in props && spec.function.name !== "request_takeover", "risk" in props, `${spec.function.name}: reason iff risk`);
+        }
+        assert.ok(registry.specs.some(s => "reason" in s.function.parameters.properties));
+    });
+}
+
+test("an old-style explanation argument is ignored; reason travels on the command", () => {
+    const plain = label("click", { label: "12", explanation: "Clicking search" }) as { reason?: string };
+    assert.equal(plain.reason, undefined);
+    const gated = label("click", { label: "12", risk: true, reason: "  You asked me to order.  " }) as { risk?: boolean; reason?: string };
+    assert.equal(gated.risk, true);
+    assert.equal(gated.reason, "You asked me to order.");
+    assert.equal((grid("navigate", { url: "http://a", risk: true, reason: "r" }) as { reason?: string }).reason, "r");
 });

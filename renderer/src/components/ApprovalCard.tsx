@@ -27,6 +27,7 @@ export function ApprovalCard({
         {title}
       </div>
       <div className="approval-card-summary">{request.summary}</div>
+      {request.agentReason && <div className="approval-card-agent-says">Agent says: {request.agentReason}</div>}
       {request.reasons.length > 0 && (
         <ul className="approval-card-reasons">
           {request.reasons.map((reason, i) => (

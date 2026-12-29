@@ -8,10 +8,11 @@
 import type { AgentApprovalBridge } from "./approvalTypes";
 import type { LabelMap } from "./elementLabeler";
 import {
-    approvalNeeded, assessScannedPage, maskFieldValue, maskSensitiveText, parseApprovalMode,
+    approvalNeeded, assessScannedPage, maskSensitiveText, parseApprovalMode,
     scanPageForSensitiveData, sensitiveLabelsFor,
     type ApprovalMode, type SensitiveFieldKind, type SensitiveScanResult, type SensitivityResult,
 } from "./safety";
+import { describeAction, hostOf } from "./actionText";
 import { AGENT_HOOKS_ACCESSOR } from "./hooksKey";
 import type { ActiveSurface } from "./surface";
 import type { ActionCommand } from "./tools";
@@ -47,21 +48,20 @@ export type ApprovalGate = {
     abortPending(): void;
 };
 
-/** One line for the approval card. Values typed into sensitive fields are masked. */
-export function describeForApproval(cmd: ActionCommand, sensitiveLabels: ReadonlyMap<string, SensitiveFieldKind>): string {
-    const el = "element" in cmd && cmd.element ? ` ${cmd.element}` : "";
-    switch (cmd.type) {
-        case "agent:click": return `Click${el || " on the page"}`;
-        case "agent:fill": {
-            const value = maskFieldValue(cmd.text, sensitiveLabels.get(cmd.label));
-            return `Type "${maskSensitiveText(value).slice(0, 120)}" into${el}${cmd.pressEnter ? ", then press Enter" : ""}`;
-        }
-        case "agent:type": return `Type "${maskSensitiveText(cmd.text).slice(0, 120)}"${cmd.pressEnter ? ", then press Enter" : ""}`;
-        case "agent:select": return `Choose "${cmd.option}" in${el}`;
-        case "agent:keypress": return `Press ${cmd.key}`;
-        case "agent:navigate": return `Open ${cmd.url}`;
-        default: return cmd.type.replace(/^agent:/, "");
-    }
+/**
+ * The approval card's line (PLAN.md 2.11): the exact action, written by code, plus the page's host,
+ * e.g. `Click "Place order" on amazon.com`. Values typed into sensitive fields are masked. The model's own
+ * reason never replaces it (it goes in `agentReason`).
+ */
+export function describeForApproval(cmd: ActionCommand, sensitiveLabels: ReadonlyMap<string, SensitiveFieldKind>, url?: string): string {
+    const host = hostOf(url);
+    return `${describeAction(cmd, sensitiveLabels)}${host ? ` on ${host}` : ""}`;
+}
+
+/** The model's optional reason for a gated action, cleaned for the card (masked, one line, short). */
+export function agentReasonOf(cmd: ActionCommand): string | undefined {
+    const reason = "reason" in cmd && typeof cmd.reason === "string" ? maskSensitiveText(cmd.reason).replace(/\s+/g, " ").trim() : "";
+    return reason ? (reason.length > 200 ? `${reason.slice(0, 199)}…` : reason) : undefined;
 }
 
 export function createApprovalGate(deps: ApprovalGateDeps): ApprovalGate {
@@ -113,7 +113,7 @@ export function createApprovalGate(deps: ApprovalGateDeps): ApprovalGate {
         });
         if (!decision.needed) return null;
         gateFired = true;
-        const summary = describeForApproval(cmd, lastSensitiveLabels);
+        const summary = describeForApproval(cmd, lastSensitiveLabels, currentUrl);
         console.log(`[Agent] Approval needed (${mode()}): ${summary} — ${decision.reasons.join("; ")}`);
         if (!approvals) {
             return `not run: this action needs the user's approval (${decision.reasons.join("; ")}) and approval isn't available here. Don't retry it; explain in your final answer.`;
@@ -126,6 +126,7 @@ export function createApprovalGate(deps: ApprovalGateDeps): ApprovalGate {
                 id: `approval-${Date.now()}-${++approvalCounter}`,
                 kind: "action",
                 summary,
+                agentReason: agentReasonOf(cmd),
                 reasons: decision.reasons,
                 tool: cmd.type.replace(/^agent:/, ""),
                 url: currentUrl,

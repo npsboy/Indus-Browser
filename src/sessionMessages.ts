@@ -8,13 +8,14 @@ export type SessionMode = "agent" | "chat" | "auto";
 /**
  * One displayed message. `mode` marks where the conversation switched between chat and the
  * agent (its text is the side it switched to); `view` marks how the agent sees the page from
- * there on ("dom", "visual" or a one-off "screenshot"); `agent` is one agent step.
+ * there on ("dom", "visual" or a one-off "screenshot"); `agent` is one code-written agent line
+ * (an action and its result, or a status notice); `narration` is the model's own sentence (PLAN.md 2.11).
  */
-export type DisplayMessage = { role: "user" | "agent" | "reply" | "warning" | "mode" | "view"; text: string };
+export type DisplayMessage = { role: "user" | "agent" | "narration" | "reply" | "warning" | "mode" | "view"; text: string };
 
 export type ChatTurn = { role: "user" | "assistant"; content: string };
 
-const DISPLAY_ROLES = new Set<DisplayMessage["role"]>(["user", "agent", "reply", "warning", "mode", "view"]);
+const DISPLAY_ROLES = new Set<DisplayMessage["role"]>(["user", "agent", "narration", "reply", "warning", "mode", "view"]);
 
 export function isDisplayMessage(value: unknown): value is DisplayMessage {
     const m = value as DisplayMessage | null;
@@ -31,7 +32,7 @@ export function lastRoute(messages: readonly DisplayMessage[]): "agent" | "chat"
     for (let i = messages.length - 1; i >= 0; i--) {
         const { role, text } = messages[i];
         if (role === "mode") return text === "agent" ? "agent" : "chat";
-        if (role === "agent") return "agent";
+        if (role === "agent" || role === "narration") return "agent";
         if (role === "reply") sawReply = true;
         // A reply with no agent steps between it and its user message was a chat reply.
         else if (role === "user" && sawReply) return "chat";
@@ -56,7 +57,7 @@ export function chatTurnsSinceAgent(messages: readonly DisplayMessage[]): ChatTu
     const turns: ChatTurn[] = [];
     for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
-        if (m.role === "mode" || m.role === "agent" || m.role === "warning") break;
+        if (m.role === "mode" || m.role === "agent" || m.role === "narration" || m.role === "warning") break;
         if (m.role === "user") turns.unshift({ role: "user", content: m.text });
         else if (m.role === "reply") turns.unshift({ role: "assistant", content: m.text });
     }
@@ -98,7 +99,7 @@ export function chatHistoryFor(messages: readonly DisplayMessage[]): ChatTurn[] 
         steps = [];
     };
     for (const m of messages) {
-        if (m.role === "agent") { steps.push(m.text); agentRan = true; continue; }
+        if (m.role === "agent" || m.role === "narration") { steps.push(m.text); agentRan = true; continue; }
         if (m.role === "user") { flushSteps(); agentRan = false; push("user", m.text); continue; }
         if (m.role === "reply") {
             flushSteps();

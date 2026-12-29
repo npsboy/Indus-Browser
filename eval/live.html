@@ -47,6 +47,7 @@ function handle(e) {
     const r = row(e.id).querySelector(".r"); r.textContent = "running…"; r.className = "r run";
   }
   else if (e.type === "action") step(e.text);
+  else if (e.type === "narration") step("💬 " + e.text);
   else if (e.type === "warn") step("⚠ " + e.text, "warn");
   else if (e.type === "approval") step(`🔒 ${e.kind === "takeover" ? "Takeover" : "Approval"} (auto-answered): ${e.summary || ""}`, "approval");
   else if (e.type === "answer") step("✔ Final answer: " + e.text, "answer");

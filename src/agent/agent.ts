@@ -21,6 +21,7 @@ import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
 import type { AgentApprovalBridge } from "./approvalTypes";
 import { maskElementDescriptions, maskSensitiveText, prepareScreenshotForModel } from "./safety";
+import { describeAction } from "./actionText";
 import { createApprovalGate, type PageSafety } from "./approvalGate";
 import { createExecutor } from "./executor";
 import {
@@ -854,15 +855,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         emit("agent:mode", TARGETING_MODE === "labels" ? mode : "visual");
     }
 
-    /** What a meta tool did: its result for the model, what goes into its action-log entry, and whether the sidebar shows it. */
-    type MetaOutcome = { result: string; parameters: Record<string, unknown>; explanation: string; announce: boolean };
+    /** What a meta tool did: its result for the model, what goes into its action-log entry, its code-written sidebar line (PLAN.md 2.11), and whether the sidebar shows it. */
+    type MetaOutcome = { result: string; parameters: Record<string, unknown>; line: string; announce: boolean };
 
     /** One handler per meta command type (the registry's meta tools); the compiler checks none is missing. */
     const metaHandlers: { [T in MetaCommand["type"]]: (cmd: Extract<MetaCommand, { type: T }>) => Promise<MetaOutcome> } = {
         "agent:write_notes": async cmd => ({
             parameters: { mode: cmd.mode, chars: cmd.text.length, ...(cmd.mode === "edit" ? { find: String(cmd.find ?? "").slice(0, 80) } : {}) },
             result: applyNotesCommand(cmd),
-            explanation: "Updated my notes.",
+            line: "Saved a note",
             announce: true,
         }),
         // The checklist (PLAN.md 2.4): the sidebar shows it on its own, so no action line.
@@ -874,7 +875,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             return {
                 result: items.length === 0 ? "checklist cleared" : `checklist saved (${done} of ${items.length} done); it is shown to you every step`,
                 parameters: { items: items.length, done },
-                explanation: "Updated my checklist.",
+                line: "Updated the checklist",
                 announce: false,
             };
         },
@@ -884,7 +885,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 ...(cmd.maxWords !== undefined ? { max_words: cmd.maxWords } : {}),
                 ...(cmd.wholePage ? { whole_page: true } : {}),
             },
-            explanation: "Read the page's text.",
+            line: "Read the page text",
             announce: true,
         }),
         // One tool for how the next steps see the page (PLAN.md 2.5): takes effect from the next observation.
@@ -892,26 +893,26 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const parameters = { mode: cmd.mode };
             if (cmd.mode === "screenshot_once") {
                 if (observationMode === "visual") {
-                    return { result: "you already get a screenshot every step (screenshot_always); use view \"text\" to go back to the text snapshot", parameters, explanation: "Asked to see the page.", announce: true };
+                    return { result: "you already get a screenshot every step (screenshot_always); use view \"text\" to go back to the text snapshot", parameters, line: "Took a screenshot", announce: true };
                 }
                 screenshotNextCall = true;
                 // The sidebar shows the one-off screenshot like a mode switch.
                 emit("agent:mode", "screenshot");
-                return { result: "your next step includes a screenshot (this time only)", parameters, explanation: "Asked to see the page.", announce: true };
+                return { result: "your next step includes a screenshot (this time only)", parameters, line: "Took a screenshot", announce: true };
             }
             if (cmd.mode === "screenshot_always") {
                 setObservationMode("visual");
-                return { result: "every step now has a labelled screenshot; use view \"text\" to go back once you don't need it", parameters, explanation: "Changed how I see the page.", announce: true };
+                return { result: "every step now has a labelled screenshot; use view \"text\" to go back once you don't need it", parameters, line: "Changed how the page is viewed", announce: true };
             }
             screenshotNextCall = false;
             setObservationMode("dom");
-            return { result: "steps now have a text snapshot of the page, no screenshot", parameters, explanation: "Changed how I see the page.", announce: true };
+            return { result: "steps now have a text snapshot of the page, no screenshot", parameters, line: "Changed how the page is viewed", announce: true };
         },
         // The takeover shows its own lines in the sidebar.
         "agent:request_takeover": async cmd => ({
             result: await gate.requestTakeover(cmd.reason, "model"),
             parameters: { reason: cmd.reason },
-            explanation: "Handed control to the user.",
+            line: "Handed control to the user",
             announce: false,
         }),
     };
@@ -1070,7 +1071,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
     /** One tool call (PLAN.md 2.5) as it ran: what loop detection keys a turn's actions by (loopDetector.ts actionKey). */
-    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string };
+    type PastAction = { tool: string; parameters: Record<string, unknown>; result?: string };
 
     // ---- One model turn's tool calls (PLAN.md 2.5): run as a batch under batch.ts's rules ----
 
@@ -1105,11 +1106,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     async function runTurnCall(c: TurnCall, record: (action: PastAction) => void): Promise<BatchCallOutcome> {
         const p = c.parsed;
         if (p.status === "mistake") {
-            record({ tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: p.message });
+            record({ tool: p.toolName ?? "(none)", parameters: {}, result: p.message });
             return { result: p.message, failed: true, pageChange: null };
         }
         const toolName = p.tool.name;
-        const givenExplanation = typeof p.args.explanation === "string" ? p.args.explanation : "";
 
         // An inline `note` on an action goes straight into the notepad, so the agent can
         // record what it saw on this screen without spending a call on write_notes.
@@ -1128,7 +1128,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             // as its result; not counted as a mistake, but it stops the batch.
             console.warn(`[Agent] ${p.message}`);
             const result = withNoteFailure(p.message);
-            record({ tool: toolName, parameters: actionArgs, explanation: givenExplanation || "No explanation provided.", result });
+            record({ tool: toolName, parameters: actionArgs, result });
             return { result, failed: true, pageChange: null };
         }
         const { call } = p;
@@ -1139,21 +1139,20 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             // on the page, so they skip the approval gate and the settle wait.
             const outcome = await runMetaCommand(call.command);
             console.log(`[Agent] ${toolName}: ${outcome.result}`);
-            const explanation = givenExplanation || outcome.explanation;
             const result = withNoteFailure(outcome.result);
-            record({ tool: toolName, parameters: outcome.parameters, explanation, result });
-            if (outcome.announce) emit("agent:action", explanation);
+            record({ tool: toolName, parameters: outcome.parameters, result });
             const failed = isFailureResult(outcome.result);
+            if (outcome.announce) emit("agent:action", failed ? `${outcome.line} → ${feedResult(outcome.result)}` : outcome.line);
             // The user had the page to themselves: whatever comes next was planned for the old page.
             const pageChange = call.command.type === "agent:request_takeover" && !failed ? "the user had control of the page" : null;
             return { result, failed, pageChange };
         }
-        return runActionCall(call.command, toolName, actionArgs, givenExplanation || "No explanation provided.", noteFailure, record);
+        return runActionCall(call.command, toolName, actionArgs, noteFailure, record);
     }
 
     /** Runs one page action (approval gate inside the executor), lets the page settle and measures whether it changed. */
     async function runActionCall(
-        cmd: ActionCommand, toolName: string, actionArgs: Record<string, unknown>, explanation: string,
+        cmd: ActionCommand, toolName: string, actionArgs: Record<string, unknown>,
         noteFailure: string | undefined, record: (action: PastAction) => void,
     ): Promise<BatchCallOutcome> {
         throwIfStopped();
@@ -1233,14 +1232,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         record({
             tool: toolName,
             parameters: element ? { ...actionArgs, element } : actionArgs,
-            explanation,
             ...(resultText ? { result: resultText } : {}),
         });
         if (!executed.ran) {
             // Held back by the approval gate, or denied by the user: nothing happened on the page.
             return { result: actionResult ?? "not run", failed: true, pageChange: null };
         }
-        emit("agent:action", explanation);
 
         // Let the page settle before the next call (or the next observation), then see whether
         // it changed enough that the rest of the batch was planned against a stale page.
@@ -1250,10 +1247,20 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         // Loop detection's second signal: anything at all changed (a colour, a style) counts.
         if (detectPageChange(before, after, LOOP_MUTATION_MIN)) turnMutated = true;
         if (pageChange) console.log(`[Agent] ${toolName}: ${pageChange}`);
+        // The sidebar line (PLAN.md 2.11): the action as code writes it, and what it did.
+        const failed = isFailureResult(actionResult);
+        const outcomeText = failed ? feedResult(actionResult ?? "failed") : pageChange ? feedResult(pageChange) : cmd.type === "agent:scroll" && actionResult ? feedResult(actionResult) : "done";
+        emit("agent:action", `${describeAction(cmd, gate.sensitiveLabels())} → ${outcomeText}`);
         // Labels are renumbered every step, so the result names the element the action hit.
         const shown = element ? `${resultText || "done"} (element: ${element.length > 150 ? `${element.slice(0, 149)}…` : element})` : resultText || "done";
-        return { result: shown, failed: isFailureResult(actionResult), pageChange };
+        return { result: shown, failed, pageChange };
     }
+
+    /** A result as one short phrase for a sidebar line. */
+    const feedResult = (text: string): string => {
+        const flat = text.replace(/\s+/g, " ").trim();
+        return flat.length > 90 ? `${flat.slice(0, 89)}…` : flat;
+    };
 
     // ---- Runs: one loop over the conversation's transcript ----
 
@@ -1534,6 +1541,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 const toolCalls = uniqueCallIds(transcript, response.toolCalls);
                 appendAssistant(transcript, response.reply || (toolCalls.length > 0 ? "" : "(empty reply)"), toolCalls, response.reasoningDetails);
                 changed();
+                // The model's own sentence before its calls (PLAN.md 2.11); some models send none, then the feed shows only the code lines.
+                const narration = (response.reply ?? "").trim();
+                if (narration) emit("agent:narration", narration.length > 800 ? `${narration.slice(0, 799)}…` : narration);
 
                 // All of the reply's tool calls, in order (PLAN.md 2.5), each read against
                 // this turn's observation. No call at all is a model mistake like a bad one.

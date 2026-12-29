@@ -1162,19 +1162,34 @@
   border-bottom-right-radius: 4px;
 }
 
-/* Agent action chain styles */
-.agent-action-item {
-  display: flex;
-  flex-direction: column;
-  padding: 4px 4px 0;
+/* Agent feed (flat): narration paragraphs, then one compact code-written line per call */
+.agent-narration {
+  padding: 6px 4px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #d4d4d8;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-.agent-action-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  padding-left: 2px;
+.agent-narration p {
+  margin: 0;
+}
+
+.agent-feed-line {
+  padding: 1px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #71717a;
+  word-break: break-word;
+}
+
+.agent-feed-line p {
+  margin: 0;
+}
+
+.agent-feed-result {
+  color: #52525b;
 }
 
 .agent-action-logo {
@@ -1182,94 +1197,6 @@
   height: 18px;
   opacity: 0.85;
   object-fit: contain;
-}
-
-.agent-action-steps {
-  display: flex;
-  flex-direction: column;
-  margin-top: 6px;
-}
-
-.agent-action-step {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  padding-left: 2px;
-}
-
-.agent-action-line-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  flex-shrink: 0;
-  padding-top: 2px;
-  align-self: stretch;
-}
-
-.agent-action-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent, #d88c3e);
-  flex-shrink: 0;
-  box-sizing: border-box;
-}
-
-.agent-action-dot-active {
-  animation: agent-dot-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes agent-dot-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(216, 140, 62, 0.55); }
-  50% { box-shadow: 0 0 0 4px rgba(216, 140, 62, 0); }
-}
-
-.agent-action-connector {
-  width: 1.5px;
-  flex: 1;
-  min-height: 12px;
-  background: var(--accent, #d88c3e);
-  opacity: 0.35;
-  margin-top: 2px;
-}
-
-.agent-action-text {
-  font-size: 11.5px;
-  color: #71717a;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  word-break: break-word;
-  padding-bottom: 8px;
-}
-
-.agent-group-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-left: 2px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  width: 100%;
-  text-align: left;
-  font-family: inherit;
-}
-
-.agent-group-summary {
-  flex: 1;
-  font-size: 11.5px;
-  color: #71717a;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.agent-group-summary p {
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .agent-group-chevron {
@@ -2872,6 +2799,12 @@
 
 .approval-card-summary {
   font-weight: 500;
+  word-break: break-word;
+}
+
+.approval-card-agent-says {
+  font-size: 12px;
+  color: #d4d4d8;
   word-break: break-word;
 }
 
