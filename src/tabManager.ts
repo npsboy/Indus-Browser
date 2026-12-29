@@ -144,6 +144,8 @@ export class TabManager {
     private readonly pages = new Map<string, PageEntry>();
     private readonly devtools = new Map<string, DevtoolsEntry>();
     private readonly overlays = new Map<string, OverlayEntry>();
+    /** Where each tab's DevTools goes, as last reported (it can arrive before the host exists). */
+    private readonly devtoolsBounds = new Map<string, Rect | null>();
     private readonly errors = new Map<string, TabError>();
     private readonly zoom = new Map<string, number>();
     private readonly audible = new Set<string>();
@@ -603,6 +605,7 @@ export class TabManager {
     /** A closed tab's leftovers. */
     private forgetTab(tabId: string) {
         this.openerOf.delete(tabId);
+        this.devtoolsBounds.delete(tabId);
         for (const [opened, opener] of this.openerOf) if (opener === tabId) this.openerOf.delete(opened);
     }
 
@@ -823,7 +826,7 @@ export class TabManager {
             this.watchFocus(host);
             this.win.contentView.addChildView(view);
             this.raiseAuxiliaryViews();
-            entry = { view, target, bounds: null, primed: false, quietClose: false };
+            entry = { view, target, bounds: this.devtoolsBounds.get(tabId) ?? null, primed: false, quietClose: false };
             this.devtools.set(tabId, entry);
             const devtoolsEntry = entry;
             target.closeDevTools();
@@ -875,9 +878,11 @@ export class TabManager {
 
     /** Where the tab's docked DevTools goes (window coordinates), or null while hidden. */
     setDevtoolsBounds(tabId: string, rect: Rect | null) {
+        const bounds = rect && isRect(rect) ? rect : null;
+        this.devtoolsBounds.set(tabId, bounds);
         const entry = this.devtools.get(tabId);
         if (!entry) return;
-        entry.bounds = rect && isRect(rect) ? rect : null;
+        entry.bounds = bounds;
         this.layout();
     }
 

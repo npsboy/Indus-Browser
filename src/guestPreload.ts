@@ -1,4 +1,4 @@
-// Preload for every <webview> guest (attached in main.ts's will-attach-webview).
+// Preload for every tab page (a WebContentsView TabManager creates, see tabManager.ts).
 // Runs in an isolated world, so pages can't see or tamper with it.
 import { contextBridge, ipcRenderer } from "electron";
 
