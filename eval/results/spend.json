@@ -1,6 +1,6 @@
 {
-  "limitUsd": 5,
-  "totalUsd": 0.831215,
+  "limitUsd": 1.9,
+  "totalUsd": 0.969747,
   "runs": [
     {
       "file": "2026-12-24T15-36-36_debug1.json",
@@ -40,6 +40,14 @@
       "date": "2026-12-24T16:41:46.702Z",
       "tasks": 25,
       "costUsd": 0.345437,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-29T04-16-38_4a-4d.json",
+      "label": "4a-4d",
+      "date": "2026-12-29T04:21:07.400Z",
+      "tasks": 8,
+      "costUsd": 0.138532,
       "estimated": false
     }
   ]
