@@ -1,5 +1,5 @@
 import logo from "../../assets/logos/Logo-Orange.png";
-import { useSessionsStore } from "../../stores/sessionsStore";
+import { toggleSidebar, useSessionsStore } from "../../stores/sessionsStore";
 
 /** The toolbar's Agent button: opens / closes the sidebar; a badge when an agent is waiting for you. */
 export default function AgentButton() {
@@ -9,7 +9,7 @@ export default function AgentButton() {
     <button
       className={`icon-button agent-button ${showAssistant ? "active" : ""}`}
       title={anyApprovalPending ? "Agent: waiting for you" : "Agent"}
-      onClick={() => useSessionsStore.setState({ showAssistant: !showAssistant })}
+      onClick={toggleSidebar}
     >
       <img src={logo} alt="" className="assistant-icon" />Agent
       {anyApprovalPending && !showAssistant && <span className="agent-button-badge" aria-label="Waiting for you" />}

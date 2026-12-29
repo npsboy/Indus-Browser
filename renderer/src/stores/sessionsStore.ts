@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { isInternalUrl } from "../lib/internalUrls";
 import { IS_INCOGNITO } from "../lib/windowConfig";
 import { activateTab } from "../lib/tabActions";
-import { getAgentTabs, getTabs, getWebContentsIdForTab, isClosing } from "./tabsStore";
+import { getAgentTabs, getGroups, getTabs, getWebContentsIdForTab, isClosing, useTabsStore } from "./tabsStore";
 
 // ---- Sidebar sessions ---------------------------------------------------------
 // Main owns the conversations (src/sessionStore.ts): their messages, the agent's notes and
@@ -46,7 +46,12 @@ type SessionsStore = {
   /** Agent step groups shown expanded, by the index of their first message. */
   notepadFlash: boolean;
   chatInput: string;
+  /** Whether the sidebar is on screen: the open conversation belongs to the tab you're on, and it is open (see syncSidebar). */
   showAssistant: boolean;
+  /** Conversations whose sidebar is open (it shows while you are on a tab that belongs to one of them). */
+  sidebarSessions: Set<string>;
+  /** The conversation the sidebar was opened or used on, per tab (tabs of an agent's group belong to it anyway). */
+  tabSessions: Record<string, string>;
   showSessionHistory: boolean;
   /** The open conversation's mode (a new conversation keeps the last one picked). */
   assistantMode: AssistantMode;
@@ -81,6 +86,8 @@ export const useSessionsStore = create<SessionsStore>(() => ({
   notepadFlash: false,
   chatInput: '',
   showAssistant: false,
+  sidebarSessions: new Set(),
+  tabSessions: {},
   showSessionHistory: false,
   assistantMode: 'agent',
   chatStreams: {},
@@ -162,33 +169,128 @@ export function startNewSidebarSession() {
   set({ chatInput: '', currentSessionId: crypto.randomUUID(), showSessionHistory: false });
 }
 
+/** The sidebar's "New session": a blank conversation, on the tab you're on. */
+export function newSidebarSessionHere() {
+  startNewSidebarSession();
+  bindActiveTab(get().currentSessionId);
+}
+
 export function openSidebarSession(session: SessionSummary) {
   resetConversationView();
   set({ assistantMode: session.mode, currentSessionId: session.id, showSessionHistory: false });
   loadSession(session.id);
+  bindActiveTab(session.id);
 }
 
 /** Deletes every conversation of this window kind (regular or incognito). */
 export function deleteAllSidebarSessions() {
   window.api?.deleteAllSessions();
   localStorage.removeItem('indus-browser.session-projects.v1');
-  useSessionsStore.setState({ runningAgents: {} });
+  const wasShowing = get().showAssistant;
+  useSessionsStore.setState({ runningAgents: {}, tabSessions: {}, sidebarSessions: new Set() });
   startNewSidebarSession();
+  if (wasShowing) bindActiveTab(get().currentSessionId);
+  else syncSidebar();
 }
 
 export function deleteSidebarSession(sessionId: string) {
   window.api?.sessions.remove(sessionId);
   setAgentRunState(sessionId, null);
+  forgetSidebarSession(sessionId);
+}
+
+/** A conversation is gone: nothing belongs to it; if it was on screen, a blank one takes its place on this tab. */
+function forgetSidebarSession(sessionId: string) {
+  const wasShowing = get().showAssistant && sessionId === get().currentSessionId;
+  set(s => ({
+    sidebarSessions: new Set([...s.sidebarSessions].filter(id => id !== sessionId)),
+    tabSessions: Object.fromEntries(Object.entries(s.tabSessions).filter(([, id]) => id !== sessionId)),
+  }));
   if (sessionId === get().currentSessionId) startNewSidebarSession();
+  if (wasShowing) bindActiveTab(get().currentSessionId);
+  else syncSidebar();
+}
+
+// ---- The sidebar follows your tab ----------------------------------------------------
+// Each tab belongs to at most one conversation: the one the sidebar was opened or used on it,
+// else the one whose agent works in it (the tabs of an agent's group all belong to it). The
+// sidebar shows that conversation while you are on one of its tabs, if it was opened for it,
+// and is gone on any other tab. Opening it on a tab with no conversation starts a blank one.
+
+/** The conversation a tab belongs to, if any. */
+export function sessionForTab(tab: { id: string; groupId?: string }): string | null {
+  const bound = get().tabSessions[tab.id];
+  if (bound) return bound;
+  const group = tab.groupId ? getGroups().find(g => g.id === tab.groupId) : undefined;
+  if (group?.sessionId) return group.sessionId;
+  for (const [sessionId, tabId] of Object.entries(getAgentTabs())) if (tabId === tab.id) return sessionId;
+  return null;
+}
+
+const activeTab = () => getTabs().find(t => t.isActive && !isClosing(t.id));
+
+/** Shows conversation `id` (blank when main doesn't know it yet) without touching what belongs to which tab. */
+function showSessionView(id: string) {
+  resetConversationView();
+  const known = get().summaries[id];
+  loadingSession = null;
+  set({ currentSessionId: id, showSessionHistory: false, ...(known ? { assistantMode: known.mode } : {}) });
+  if (known) loadSession(id);
+}
+
+/** Makes the sidebar match the tab you're on: its conversation, and whether it is shown. */
+function syncSidebar() {
+  if (IS_INCOGNITO) return;
+  const tab = activeTab();
+  const sessionId = tab ? sessionForTab(tab) : null;
+  if (sessionId && sessionId !== get().currentSessionId) showSessionView(sessionId);
+  const visible = !!sessionId && get().sidebarSessions.has(sessionId);
+  if (visible !== get().showAssistant) set({ showAssistant: visible });
+}
+
+/** Opens conversation `sessionId`'s sidebar (it shows once you're on one of its tabs). */
+function openSidebarFor(sessionId: string) {
+  if (!get().sidebarSessions.has(sessionId)) set(s => ({ sidebarSessions: new Set(s.sidebarSessions).add(sessionId) }));
+  syncSidebar();
+}
+
+/** The tab you're on belongs to `sessionId` from now on, and its sidebar is open. */
+function bindActiveTab(sessionId: string) {
+  const tab = activeTab();
+  if (tab && sessionForTab(tab) !== sessionId) set(s => ({ tabSessions: { ...s.tabSessions, [tab.id]: sessionId } }));
+  openSidebarFor(sessionId);
+}
+
+/** The toolbar's Agent button. */
+export function toggleSidebar() {
+  const tab = activeTab();
+  if (!tab || IS_INCOGNITO) return;
+  const sessionId = sessionForTab(tab);
+  if (!sessionId) {
+    // Nothing belongs to this tab yet: a blank conversation does.
+    startNewSidebarSession();
+    bindActiveTab(get().currentSessionId);
+    return;
+  }
+  set(s => {
+    const next = new Set(s.sidebarSessions);
+    if (!next.delete(sessionId)) next.add(sessionId);
+    return { sidebarSessions: next };
+  });
+  syncSidebar();
 }
 
 // ---- Agents -------------------------------------------------------------------
 
 export function setAgentRunState(sessionId: string, state: { paused: boolean } | null) {
+  const wasRunning = !!get().runningAgents[sessionId];
   const next = { ...get().runningAgents };
   if (state) next[sessionId] = state;
   else delete next[sessionId];
   set({ runningAgents: next });
+  // A task starts (from the sidebar, the Chat page or a chat handing it over): its transcript opens
+  // in the sidebar, on the tab you started it from (the Chat page's tab included).
+  if (state && !wasRunning) bindActiveTab(sessionId);
   if (!state) set(s => (s.stepDelays[sessionId] ? { stepDelays: without(s.stepDelays, sessionId) } : s));
 }
 
@@ -246,7 +348,8 @@ export function startAgentRun(taskText: string, chatTabHistory?: ChatTurn[]) {
   // The agent drives the regular window; main ignores requests from incognito ones.
   if (IS_INCOGNITO) return;
   const { currentSessionId: sessionId, assistantMode } = get();
-  set({ showAssistant: true, showSessionHistory: false });
+  set({ showSessionHistory: false });
+  bindActiveTab(sessionId);
   // Auto mode already runs tasks itself, so it stays in Auto; a chat continues as an agent
   // conversation until the run ends (main switches it, and back).
   if (assistantMode === 'chat') set({ assistantMode: 'agent' });
@@ -321,7 +424,7 @@ const offs: Array<(() => void) | undefined> = [];
   offs.push(window.api?.sessions.onRemoved(id => {
     set(s => (s.summaries[id] ? { summaries: without(s.summaries, id) } : s));
     setAgentRunState(id, null);
-    if (id === get().currentSessionId) startNewSidebarSession();
+    forgetSidebarSession(id);
   }));
   offs.push(window.api?.sessions.onMessages((id, from, messages) => {
     if (id !== get().currentSessionId || loadingSession === id) return;
@@ -355,9 +458,9 @@ const offs: Array<(() => void) | undefined> = [];
 
 offs.push(window.api?.onAgentApprovalRequest((sessionId, request) => {
   set(s => ({ pendingApprovals: { ...s.pendingApprovals, [sessionId]: [...(s.pendingApprovals[sessionId] ?? []).filter(r => r.id !== request.id), request] } }));
-  // Make sure it's seen: the sidebar opens; a card for another conversation shows in a banner there.
-  set({ showAssistant: true });
+  // Make sure it's seen: its sidebar opens (on the agent's tab; the Agent button has a badge meanwhile).
   if (sessionId === get().currentSessionId) set({ showSessionHistory: false });
+  openSidebarFor(sessionId);
 }));
 offs.push(window.api?.onAgentApprovalCleared((sessionId, id) => removeApproval(sessionId, id)));
 
@@ -389,6 +492,15 @@ offs.push(window.api?.onAgentStepWait((_event: unknown, sessionId: string, wait:
   const waitUntil = Date.now() + wait.ms;
   set({ stepDelayNow: Date.now() });
   set(s => (s.stepDelays[sessionId] ? { stepDelays: { ...s.stepDelays, [sessionId]: { ...s.stepDelays[sessionId], waitUntil } } } : s));
+}));
+
+// The sidebar follows the tab you're on (and the agents' tabs and groups as main reports them).
+offs.push(useTabsStore.subscribe((state, prev) => {
+  if (state.tabsState === prev.tabsState) return;
+  const live = new Set(state.tabsState.tabs.map(t => t.id));
+  const stale = Object.keys(get().tabSessions).filter(id => !live.has(id));
+  if (stale.length) set(s => ({ tabSessions: Object.fromEntries(Object.entries(s.tabSessions).filter(([id]) => live.has(id))) }));
+  syncSidebar();
 }));
 
 import.meta.hot?.dispose(() => offs.forEach(off => off?.()));

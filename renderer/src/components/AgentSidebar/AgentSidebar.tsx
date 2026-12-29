@@ -7,7 +7,7 @@ import { useLoadingText } from "../../hooks/useLoadingText";
 import { useImageAttachment } from "../../hooks/useImageAttachment";
 import { IS_INCOGNITO } from "../../lib/windowConfig";
 import { useChromeStore } from "../../stores/chromeStore";
-import { ASSISTANT_MODE_LABELS, lastRoute, openSidebarSession, startNewSidebarSession, useSessionsStore } from "../../stores/sessionsStore";
+import { ASSISTANT_MODE_LABELS, lastRoute, newSidebarSessionHere, openSidebarSession, useSessionsStore } from "../../stores/sessionsStore";
 
 const NO_APPROVALS: AgentApprovalRequest[] = [];
 
@@ -116,7 +116,7 @@ export default function AgentSidebar() {
             className="assistant-icon-btn"
             title="New session"
             aria-label="New session"
-            onClick={startNewSidebarSession}
+            onClick={newSidebarSessionHere}
           >
             <span className="material-symbols-outlined">edit_square</span>
           </button>
