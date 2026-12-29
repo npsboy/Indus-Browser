@@ -1,0 +1,292 @@
+{
+  "version": 1,
+  "label": "mtc-fix",
+  "startedAt": "2026-12-29T06:23:12.690Z",
+  "finishedAt": "2026-12-29T06:24:46.901Z",
+  "partial": false,
+  "maxCostUsd": 0.6625509999999999,
+  "budgetHit": false,
+  "eventLoop": {
+    "p50Ms": 16.11,
+    "p99Ms": 26.57,
+    "maxMs": 62.85,
+    "meanMs": 16.5
+  },
+  "tasks": [
+    {
+      "id": "multitab-code",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 33,
+      "llmCalls": {
+        "agent": 33
+      },
+      "byRole": {
+        "agent": {
+          "calls": 33,
+          "prompt": 283148,
+          "completion": 3107,
+          "cached": 191727,
+          "costUsd": 0.014794
+        }
+      },
+      "tokens": {
+        "prompt": 283148,
+        "completion": 3107,
+        "cached": 191727
+      },
+      "costUsd": 0.014794,
+      "costEstimated": false,
+      "wallMs": 92751,
+      "error": null,
+      "answer": "Your partner account is verified. I entered the access code from the partner portal, and the verification page confirms success.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/tabs/verify.html",
+      "eventLoop": {
+        "p50Ms": 16.11,
+        "p99Ms": 26.62,
+        "maxMs": 62.85,
+        "meanMs": 16.51
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 14,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 15,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 16,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 17,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 18,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 19,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 20,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 21,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 22,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 23,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 24,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 25,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 26,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 27,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 28,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 29,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 30,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 31,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 32,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": false
+        },
+        {
+          "turn": 33,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "da8ec6655b85",
+          "changed": true
+        }
+      ]
+    }
+  ],
+  "commit": "9e648bb+dirty",
+  "selection": {
+    "only": [
+      "multitab-code"
+    ]
+  },
+  "summary": {
+    "tasks": 1,
+    "ran": 1,
+    "passed": 1,
+    "successRate": 1,
+    "avgSteps": 33,
+    "promptTokens": 283148,
+    "completionTokens": 3107,
+    "cachedTokens": 191727,
+    "cacheHitRate": 0.6771264497718508,
+    "costUsd": 0.014794,
+    "costEstimated": false,
+    "avgWallSec": 92.751,
+    "totalWallSec": 92.751,
+    "eventLoop": {
+      "p50Ms": 16.11,
+      "p99Ms": 26.57,
+      "maxMs": 62.85,
+      "meanMs": 16.5
+    }
+  }
+}

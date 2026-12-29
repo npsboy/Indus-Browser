@@ -1,6 +1,6 @@
 {
   "limitUsd": 1.9,
-  "totalUsd": 1.237449,
+  "totalUsd": 1.252243,
   "runs": [
     {
       "file": "2026-12-24T15-36-36_debug1.json",
@@ -88,6 +88,14 @@
       "date": "2026-12-29T06:04:06.826Z",
       "tasks": 25,
       "costUsd": 0.155071,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-29T06-23-06_mtc-fix.json",
+      "label": "mtc-fix",
+      "date": "2026-12-29T06:24:51.991Z",
+      "tasks": 1,
+      "costUsd": 0.014794,
       "estimated": false
     }
   ]

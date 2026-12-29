@@ -763,13 +763,18 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             image = null;
             // A tab that isn't on screen may not produce frames. Rather than stall, work
             // from the element list (which doesn't need a frame) for this step.
-            if (!webviewInfo.foreground && TARGETING_MODE === "labels" && labelSurface && labelSurface.w > 0) {
-                console.warn("takeScreenshot: background tab produced no frame; continuing without a screenshot");
+            // The same when a tab that claims to be on screen still produces nothing after all retries
+            // (e.g. a popup tab that has not painted yet): a missing screenshot must not end the run.
+            const lastAttempt = attempt === MAX_RETRIES - 1;
+            if ((!webviewInfo.foreground || lastAttempt) && TARGETING_MODE === "labels" && labelSurface && labelSurface.w > 0) {
+                console.warn(`takeScreenshot: ${webviewInfo.foreground ? "page" : "background tab"} produced no frame; continuing without a screenshot`);
                 return {
                     base64: "", w: 0, h: 0,
                     winW: Math.round(labelSurface.w), winH: Math.round(labelSurface.h),
                     elements,
-                    note: "No screenshot this step (your tab is in the background). Work from the element list, the scroll position and your notes.",
+                    note: webviewInfo.foreground
+                        ? "No screenshot this step (the page has not painted yet). Work from the element list, or wait a moment and look again."
+                        : "No screenshot this step (your tab is in the background). Work from the element list, the scroll position and your notes.",
                 };
             }
             console.warn(`takeScreenshot: capturePage returned an empty image, retrying... (attempt ${attempt + 1}/${MAX_RETRIES})`);
