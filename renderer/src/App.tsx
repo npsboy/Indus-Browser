@@ -14,6 +14,9 @@ import ChatPage from "./pages/ChatPage";
 import { useLoadingText } from "./hooks/useLoadingText";
 import { useImageAttachment } from "./hooks/useImageAttachment";
 import HistoryPage, { type HistoryEntry } from "./pages/HistoryPage";
+import { TAB_GAP, getAgentTabs, getLiveTabs, getTabs, getWebContentsIdForTab, isClosing, markTabClosing, showTabOrder, useTabsStore, type Tab } from "./stores/tabsStore";
+import { recordHistoryTitle, recordHistoryVisit, useHistoryStore } from "./stores/historyStore";
+import { useSettingsStore } from "./stores/settingsStore";
 import CookiesPage from "./pages/CookiesPage";
 import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/ContextMenu";
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
@@ -24,21 +27,16 @@ import TabFavicon from "./components/TabFavicon";
 import { CHAT_URL, COOKIES_URL, HISTORY_URL, NEW_TAB_URL, SETTINGS_URL, isChatUrl, isCookiesUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl, tabDisplayTitle } from "./lib/internalUrls";
 import { IS_INCOGNITO, PLATFORM } from "./lib/windowConfig";
 import { parseSearchRoute, withTimeout, type ApiResponse } from "./lib/searchRoute";
-import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
+import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
 import { ApprovalCard, TakeoverCard } from "./components/ApprovalCard";
 import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "./lib/approvalMode";
-
-const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
 
 // Auto: the chat model answers each message, or hands it to the agent (its run_browser_task tool).
 // Chat offers the same tool; a chat that hands over a task goes back to chat when the run ends.
 type AssistantMode = 'agent' | 'chat' | 'auto';
 const ASSISTANT_MODE_LABELS: Record<AssistantMode, string> = { auto: 'Auto', agent: 'Agent', chat: 'Chat' };
 const DEVTOOLS_WIDTH_STORAGE_KEY = "indus-browser.devtools-width.v1";
-
-const TAB_CLOSE_ANIMATION_MS = 150;
-const TAB_GAP = 6;
 
 type OmniboxSuggestion = {
   kind: "search" | "url" | "history" | "tab";
@@ -58,22 +56,6 @@ function friendlyLoadError(code: number, host: string) {
   return "The page couldn’t be loaded.";
 }
 
-// Main owns the tabs now (src/tabManager.ts). What the UI renders is main's TabSnapshot.
-type Tab = TabSnapshot;
-
-// Before tabs moved to main, regular windows kept them in localStorage (incognito in
-// sessionStorage). Handed to main once, which uses it only if it has nothing saved yet.
-function readLegacyTabs(): unknown {
-  try {
-    const raw = (IS_INCOGNITO ? window.sessionStorage : window.localStorage).getItem(TAB_STATE_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-const EMPTY_TABS_STATE: TabsState = { tabs: [], closedCount: 0, agentTabs: {} };
-
 function App() {
 
   function activateTab(targetId: string) {
@@ -84,7 +66,7 @@ function App() {
   // Like Chrome: switching to a page focuses the page, a New Tab focuses the omnibox.
   function focusTabContent(tabId: string) {
     window.requestAnimationFrame(() => {
-      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const tab = getTabs().find((t) => t.id === tabId);
       if (tab && isNewTabUrl(tab.url)) {
         focusAddressBar(true);
         return;
@@ -93,18 +75,6 @@ function App() {
     });
   }
 
-  const [enteringTabIds, setEnteringTabIds] = useState<Set<string>>(new Set());
-
-  function markTabEntering(tabId: string) {
-    setEnteringTabIds((prev) => new Set(prev).add(tabId));
-    window.setTimeout(() => {
-      setEnteringTabIds((prev) => {
-        const next = new Set(prev);
-        next.delete(tabId);
-        return next;
-      });
-    }, 260);
-  }
 
   /** Opens a tab (main places it: after its opener and the opener's earlier tabs). Returns its id. */
   function addTab(newUrl: string, opts: { background?: boolean; openerId?: string } = {}) {
@@ -126,7 +96,7 @@ function App() {
 
   /** Activates an existing tab whose URL matches, or opens `url` in a new one. */
   function openSingletonTab(url: string, matches: (tabUrl: string) => boolean) {
-    const existing = tabsRef.current.find((t) => matches(t.url) && !closingIdsRef.current.has(t.id));
+    const existing = getTabs().find((t) => matches(t.url) && !isClosing(t.id));
     if (existing) {
       activateTab(existing.id);
       if (existing.url !== url) updateTabUrl(existing.id, url);
@@ -139,12 +109,9 @@ function App() {
   // Main drops a closed tab at once; the strip keeps a copy ("ghost") where it stood while
   // it animates out. While that runs it's "closing" and ignored by every lookup, so a double
   // click / double Ctrl+W can never take out a second tab by accident.
-  const closingIdsRef = useRef<Set<string>>(new Set());
-  const [closingGhosts, setClosingGhosts] = useState<{ tab: Tab; index: number }[]>([]);
-  const closingIds = new Set(closingGhosts.map((g) => g.tab.id));
-  // Chrome keeps tab widths frozen while you close tabs with the mouse, so the
-  // next tab's close button slides under the cursor; they relax on mouse-leave.
-  const [frozenTabWidth, setFrozenTabWidth] = useState<number | null>(null);
+  const closingIds = useTabsStore((s) => s.closingIds);
+  const enteringIds = useTabsStore((s) => s.enteringIds);
+  const frozenTabWidth = useTabsStore((s) => s.frozenTabWidth);
 
   function disposeTabRuntime(tabId: string) {
     setDevtools((prev) => {
@@ -156,8 +123,8 @@ function App() {
   }
 
   function closeTab(targetId: string, opts: { viaMouse?: boolean } = {}) {
-    if (closingIdsRef.current.has(targetId)) return;
-    const live = tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id));
+    if (isClosing(targetId)) return;
+    const live = getLiveTabs();
     const index = live.findIndex((t) => t.id === targetId);
     if (index === -1) return;
     const closing = live[index];
@@ -173,24 +140,18 @@ function App() {
       return;
     }
 
-    if (opts.viaMouse) setFrozenTabWidth((w) => w ?? tabWidth);
+    if (opts.viaMouse) useTabsStore.setState((s) => ({ frozenTabWidth: s.frozenTabWidth ?? s.tabWidth }));
     disposeTabRuntime(targetId);
 
-    closingIdsRef.current.add(targetId);
-    setClosingGhosts((prev) => [...prev, { tab: { ...closing, isActive: false }, index: tabsRef.current.indexOf(closing) }]);
+    markTabClosing(targetId);
 
     // Main activates the same neighbour (right, else left).
     if (closing.isActive) focusTabContent((live[index + 1] ?? live[index - 1]).id);
     window.api?.tabs.close(targetId);
-
-    window.setTimeout(() => {
-      closingIdsRef.current.delete(targetId);
-      setClosingGhosts((prev) => prev.filter((g) => g.tab.id !== targetId));
-    }, TAB_CLOSE_ANIMATION_MS);
   }
 
   function closeOtherTabs(keepId: string, onlyToRight = false) {
-    const live = tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id));
+    const live = getLiveTabs();
     const keepIndex = live.findIndex((t) => t.id === keepId);
     const doomed = live.filter((t, i) => t.id !== keepId && (!onlyToRight || i > keepIndex));
     if (doomed.length === 0) return;
@@ -204,46 +165,8 @@ function App() {
     if (restoredId) focusTabContent(restoredId);
   }
 
-  // Browsing history lives in main (src/sessionStore.ts HistoryStore); `history` below is this
-  // window's copy for the History page and the address bar, updated by `history:changed`.
-  function recordHistoryVisit(url: string) {
-    if (IS_INCOGNITO || isInternalUrl(url)) return;
-    window.api?.history.add(url);
-  }
-
-  /** A page's title, for its history entry (main names the newest entry if it is that page). */
-  function recordHistoryTitle(url: string, title: string) {
-    if (IS_INCOGNITO || !title) return;
-    window.api?.history.setTitle(url, title);
-  }
-
-  // Main's tab state (src/tabManager.ts); the first copy is fetched synchronously so the
-  // first render already has the tabs.
-  const [tabsState, setTabsState] = useState<TabsState>(() => window.api?.tabs.init(readLegacyTabs()) ?? EMPTY_TABS_STATE);
+  const tabsState = useTabsStore((s) => s.tabsState);
   const tabs = tabsState.tabs;
-
-  // Keep a ref to always have the current tabs. Updated as soon as main's state arrives (and
-  // again in a layout effect), so it's current in rAF / event callbacks before the next paint.
-  const tabsRef = useRef(tabs);
-  useLayoutEffect(() => {
-    tabsRef.current = tabs;
-  }, [tabs]);
-
-  useEffect(() => {
-    const cleanup = window.api?.tabs.onState((next) => {
-      const known = new Set(tabsRef.current.map((t) => t.id));
-      tabsRef.current = next.tabs;
-      agentTabsRef.current = next.agentTabs;
-      // New tabs slide in, wherever they came from (the UI, a page, an agent).
-      next.tabs.forEach((t) => { if (!known.has(t.id)) markTabEntering(t.id); });
-      setTabsState(next);
-    });
-    return () => cleanup?.();
-  }, []);
-
-  function getWebContentsIdForTab(tabId: string): number | null {
-    return tabsRef.current.find((t) => t.id === tabId)?.webContentsId ?? null;
-  }
 
   function toggleTabMuted(tabId: string) {
     window.api?.tabs.toggleMuted(tabId);
@@ -263,7 +186,7 @@ function App() {
   const [isResizingDevtools, setIsResizingDevtools] = useState(false);
 
   function openDevToolsForTab(tabId: string, inspectAt?: { x: number; y: number }) {
-    const tab = tabsRef.current.find((t) => t.id === tabId);
+    const tab = getTabs().find((t) => t.id === tabId);
     if (!tab || isInternalUrl(tab.url)) return;
     setDevtools((prev) => ({ ...prev, [tabId]: { open: true, seq: (prev[tabId]?.seq ?? 0) + 1, inspectAt } }));
   }
@@ -328,7 +251,7 @@ function App() {
   function handleTabContextMenu(e: ReactMouseEvent, tab: Tab) {
     e.preventDefault();
     e.stopPropagation();
-    const live = tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id));
+    const live = getLiveTabs();
     const index = live.findIndex((t) => t.id === tab.id);
     const hasPage = !isInternalUrl(tab.url);
     const muted = tab.muted;
@@ -355,7 +278,7 @@ function App() {
     // x/y are page coordinates (what inspectElement / copyImageAt expect); the menu
     // itself goes where the page view sits in the window.
     const { x, y } = params;
-    const tab = tabsRef.current.find((t) => t.id === tabId);
+    const tab = getTabs().find((t) => t.id === tabId);
     const page = (command: string, arg?: unknown) => () => window.api?.tabs.pageCommand(tabId, command, arg);
     const copy = (text: string) => window.api?.writeClipboardText(text);
     const items: MenuItem[] = [];
@@ -437,7 +360,7 @@ function App() {
   const pageEventRef = useRef<(event: TabEvent) => void>(() => {});
   useLayoutEffect(() => {
     pageEventRef.current = (event) => {
-      const isActive = tabsRef.current.find((t) => t.isActive)?.id === event.tabId;
+      const isActive = getTabs().find((t) => t.isActive)?.id === event.tabId;
       switch (event.type) {
         case "visit":
           recordHistoryVisit(event.url);
@@ -706,28 +629,9 @@ function App() {
   const findInputRef = useRef<HTMLInputElement>(null);
   type DownloadEntry = { id: string; filename: string; percent: number | null; done: boolean; success?: boolean; path?: string };
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  useEffect(() => {
-    if (IS_INCOGNITO) return;
-    let cap = 3000;
-    let cancelled = false;
-    window.api?.history.list().then(result => {
-      if (cancelled) return;
-      cap = result.cap;
-      setHistory(result.entries);
-    }).catch(() => {});
-    const off = window.api?.history.onChanged(change => {
-      if (change.type === 'add') setHistory(prev => [change.entry, ...prev].slice(0, cap));
-      else if (change.type === 'title') setHistory(prev => prev[0]?.url === change.url ? [{ ...prev[0], title: change.title }, ...prev.slice(1)] : prev);
-      else setHistory([]);
-    });
-    return () => {
-      cancelled = true;
-      off?.();
-    };
-  }, []);
+  const history = useHistoryStore((s) => s.entries);
   const [showAssistantMenu, setShowAssistantMenu] = useState(false);
-  const [tabWidth, setTabWidth] = useState(240);
+  const tabWidth = useTabsStore((s) => s.tabWidth);
   // ---- Agents ---------------------------------------------------------------
   // Each sidebar conversation has its own agent, working in its own tab; several can
   // run at once. Their events arrive tagged with the conversation they belong to.
@@ -766,10 +670,7 @@ function App() {
   const [chatApproval, setChatApproval] = useState<{ sessionId: string; request: ActionApprovalRequest } | null>(null);
   // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
   const [showApprovalMenu, setShowApprovalMenu] = useState(false);
-  const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
-  useEffect(() => {
-    window.api?.getApprovalModeOverride().then(setApprovalOverride).catch(() => {});
-  }, []);
+  const approvalOverride = useSettingsStore((s) => s.approvalOverride);
 
   function removeApproval(sessionId: string, id?: string) {
     setPendingApprovals(prev => {
@@ -794,8 +695,8 @@ function App() {
 
   /** Brings up the tab a conversation's agent works in (for a takeover). */
   function showAgentTab(sessionId: string) {
-    const tabId = agentTabsRef.current[sessionId];
-    if (tabId && tabsRef.current.some(t => t.id === tabId) && !closingIdsRef.current.has(tabId)) activateTab(tabId);
+    const tabId = getAgentTabs()[sessionId];
+    if (tabId && getTabs().some(t => t.id === tabId) && !isClosing(tabId)) activateTab(tabId);
   }
 
   useEffect(() => {
@@ -828,7 +729,6 @@ function App() {
 
   // Which tab each conversation's agent works in (sessionId -> tabId). Main picks and tracks
   // it (TabManager.claimAgentTab) and serves the agent's tab bridge itself; this is its copy.
-  const agentTabsRef = useRef<Record<string, string>>(tabsState.agentTabs);
   const agentTabBySession = tabsState.agentTabs;
 
   const [expandedAgentGroups, setExpandedAgentGroups] = useState<Set<number>>(new Set());
@@ -895,7 +795,7 @@ function App() {
    * through its read_page tool, which asks first when the Approval mode or the page needs it.
    */
   function activeTabForChat(): { url: string; title?: string; webContentsId?: number } | undefined {
-    const tab = tabsRef.current.find(t => t.isActive && !closingIdsRef.current.has(t.id));
+    const tab = getTabs().find(t => t.isActive && !isClosing(t.id));
     if (!tab) return undefined;
     const webContentsId = isInternalUrl(tab.url) ? null : getWebContentsIdForTab(tab.id);
     return { url: tab.url, title: tab.title, ...(webContentsId != null ? { webContentsId } : {}) };
@@ -994,8 +894,8 @@ function App() {
   useEffect(() => {
     const cleanup = window.api?.onAgentCursorFlash((_event: any, sessionId: string, pos: { x: number; y: number }) => {
       // Only meaningful over the tab you're looking at.
-      const tabId = agentTabsRef.current[sessionId];
-      if (tabsRef.current.find(t => t.id === tabId)?.isActive) setAgentCursor({ x: pos.x, y: pos.y });
+      const tabId = getAgentTabs()[sessionId];
+      if (getTabs().find(t => t.id === tabId)?.isActive) setAgentCursor({ x: pos.x, y: pos.y });
     });
     return () => cleanup?.();
   }, []);
@@ -1071,7 +971,7 @@ function App() {
       if (liveTabCount > 0) {
         const widthPerTab = availableWidth / liveTabCount;
         // Clamp: Max 240px, Min 24px (enough to always keep the favicon visible)
-        setTabWidth(Math.min(240, Math.max(24, widthPerTab)));
+        useTabsStore.setState({ tabWidth: Math.min(240, Math.max(24, widthPerTab)) });
       }
     };
 
@@ -1083,13 +983,13 @@ function App() {
   const effectiveTabWidth = frozenTabWidth ?? tabWidth;
 
   function handleReloadActiveTab(ignoreCache = false) {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    const activeTab = getTabs().find((tab) => tab.isActive);
     // Main reloads a failed load by loading its URL again (it never committed).
     if (activeTab && !isInternalUrl(activeTab.url)) window.api?.tabs.reload(activeTab.id, ignoreCache);
   }
 
   function handleStopActiveTab() {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    const activeTab = getTabs().find((tab) => tab.isActive);
     if (activeTab) window.api?.tabs.stop(activeTab.id);
   }
 
@@ -1112,7 +1012,7 @@ function App() {
   }, [zoomBubble]);
 
   function changeActiveZoom(direction: 1 | -1 | 0, opts: { pinned?: boolean } = {}) {
-    const tab = tabsRef.current.find((t) => t.isActive);
+    const tab = getTabs().find((t) => t.isActive);
     if (!tab || isInternalUrl(tab.url)) return;
     // Main steps the page's layout zoom (and Reset also undoes a pinch zoom).
     window.api?.tabs.zoom(tab.id, direction);
@@ -1176,7 +1076,7 @@ function App() {
   }, [tabs]);
 
   function activeTabAddress() {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     return !activeTab || isNewTabUrl(activeTab.url) ? "" : activeTab.url;
   }
 
@@ -1245,8 +1145,8 @@ function App() {
 
     const seen = new Set(out.map((s) => s.url));
 
-    tabsRef.current
-      .filter((t) => !t.isActive && !isInternalUrl(t.url) && !closingIdsRef.current.has(t.id))
+    getTabs()
+      .filter((t) => !t.isActive && !isInternalUrl(t.url) && !isClosing(t.id))
       .filter((t) => (t.title ?? "").toLowerCase().includes(lower) || formatDisplayUrl(t.url).toLowerCase().includes(lower))
       .slice(0, 2)
       .forEach((t) => {
@@ -1316,7 +1216,7 @@ function App() {
       return;
     }
 
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    const activeTab = getTabs().find((tab) => tab.isActive);
     if (activeTab && activeTab.url === url && !isInternalUrl(url)) {
       setAddressBarValue(url);
       handleReloadActiveTab();
@@ -1372,20 +1272,20 @@ function App() {
         window.requestAnimationFrame(() => input.select());
       } else {
         input.blur();
-        const activeTab = tabsRef.current.find((t) => t.isActive);
+        const activeTab = getTabs().find((t) => t.isActive);
         if (activeTab && !isNewTabUrl(activeTab.url)) focusTabContent(activeTab.id);
       }
     }
   }
   function navigateActiveTabToUrl(url: string, focusPage = false) {
-    const targetTabId = activeTabId ?? tabsRef.current.find(tab => tab.isActive)?.id;
+    const targetTabId = activeTabId ?? getTabs().find(tab => tab.isActive)?.id;
     if (!targetTabId) return;
     navigateTabToUrl(targetTabId, url, focusPage);
   }
 
   /** Loads `url` in a tab (adding a history entry); the address bar follows only if it's the active tab. */
   function navigateTabToUrl(targetTabId: string, url: string, focusPage = false) {
-    if (tabsRef.current.find(tab => tab.id === targetTabId)?.isActive) setAddressBarValue(isNewTabUrl(url) ? "" : url);
+    if (getTabs().find(tab => tab.id === targetTabId)?.isActive) setAddressBarValue(isNewTabUrl(url) ? "" : url);
     window.api?.tabs.navigate(targetTabId, url, focusPage);
   }
 
@@ -1441,7 +1341,7 @@ function App() {
   /** An internal page moved to another URL of its own (e.g. a chat got its id): no reload. */
   function updateTabUrl(tabId: string, newUrl: string) {
     window.api?.tabs.commitUrl(tabId, newUrl);
-    const activeTab = tabsRef.current.find(t => t.isActive);
+    const activeTab = getTabs().find(t => t.isActive);
     if (activeTab && activeTab.id === tabId) {
       if (!addressBarFocusedRef.current) {
         setAddressBarValue(isNewTabUrl(newUrl) ? "" : newUrl);
@@ -1462,12 +1362,12 @@ function App() {
 
 
   function goBack() {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    const activeTab = getTabs().find((tab) => tab.isActive);
     if (activeTab && activeTab.historyIndex > 0) window.api?.tabs.back(activeTab.id);
   }
 
   function goForward() {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    const activeTab = getTabs().find((tab) => tab.isActive);
     if (activeTab && activeTab.historyIndex < activeTab.history.length - 1) window.api?.tabs.forward(activeTab.id);
   }
 
@@ -1483,7 +1383,7 @@ function App() {
     // Registered once, so read the active tab from the ref — the activeTabId
     // captured here would be null forever.
     const cleanup = window.api?.onAgentCloseActiveTab(() => {
-      const activeTab = tabsRef.current.find((t) => t.isActive);
+      const activeTab = getTabs().find((t) => t.isActive);
       if (activeTab) closeTab(activeTab.id);
     });
     return () => cleanup?.();
@@ -1493,7 +1393,7 @@ function App() {
   // (TabManager.openFromPage), which also hands them to an agent driving the opener.
 
   function closeFindBar() {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     if (activeTab) window.api?.tabs.stopFind(activeTab.id);
     setShowFindBar(false);
     setFindQuery("");
@@ -1501,14 +1401,14 @@ function App() {
   }
 
   function performFind(query: string, forward: boolean, findNext: boolean) {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     if (!activeTab || isInternalUrl(activeTab.url)) return;
     if (!query) setFindMatches(null);
     window.api?.tabs.find(activeTab.id, query, forward, findNext);
   }
 
   function openFindBar() {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     if (!activeTab || isInternalUrl(activeTab.url)) return;
     setShowFindBar(true);
     window.requestAnimationFrame(() => {
@@ -1529,7 +1429,7 @@ function App() {
   useDismiss(Boolean(zoomBubble?.pinned), zoomBubbleRef, () => setZoomBubble(null));
 
   function openSiteInfo() {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     if (!activeTab || isInternalUrl(activeTab.url)) return;
     setSiteInfo({ cookies: null, confirmClear: false, shields: null });
     window.api?.countCookiesForUrl(activeTab.url)
@@ -1552,20 +1452,10 @@ function App() {
   }
 
   // ---- User settings (owned by main; see src/privacy.ts) ------------------------
-  const [settings, setSettings] = useState<BrowserSettings | null>(null);
-
-  useEffect(() => {
-    const apply = (next: BrowserSettings) => {
-      setSearchEngine(next.searchEngine);
-      setSettings(next);
-    };
-    window.api?.getSettings().then(apply).catch(() => {});
-    const cleanup = window.api?.onSettingsChanged(apply);
-    return () => cleanup?.();
-  }, []);
+  const settings = useSettingsStore((s) => s.settings);
 
   async function clearActiveSiteData() {
-    const activeTab = tabsRef.current.find((t) => t.isActive);
+    const activeTab = getTabs().find((t) => t.isActive);
     if (!activeTab) return;
     if (!siteInfo?.confirmClear) {
       setSiteInfo((prev) => (prev ? { ...prev, confirmClear: true } : prev));
@@ -1600,7 +1490,7 @@ function App() {
 
   // ---- Keyboard shortcuts (forwarded from the main process) ---------------------
   function handleBrowserCommand(name: string, arg?: number) {
-    const live = tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id));
+    const live = getLiveTabs();
     const activeTab = live.find((t) => t.isActive);
 
     switch (name) {
@@ -1697,7 +1587,7 @@ function App() {
       e.preventDefault(); // no autoscroll cursor; closing happens on auxclick
       return;
     }
-    if (e.button !== 0 || closingIdsRef.current.has(tab.id)) return;
+    if (e.button !== 0 || isClosing(tab.id)) return;
     // Chrome activates on press, not release.
     activateTab(tab.id);
 
@@ -1706,7 +1596,7 @@ function App() {
       id: tab.id,
       startX: e.clientX,
       started: false,
-      order: tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id)).map((t) => t.id),
+      order: getLiveTabs().map((t) => t.id),
     };
 
     const onMove = (ev: MouseEvent) => {
@@ -1727,13 +1617,8 @@ function App() {
         drag.order = order;
         drag.startX += (to - from) * slot;
         dx = ev.clientX - drag.startX;
-        const position = new Map(order.map((id, i) => [id, i]));
         // Shown at once (the dragged tab's offset was just rebased on it); main's copy follows.
-        setTabsState((prev) => {
-          const sorted = [...prev.tabs].sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity));
-          tabsRef.current = sorted;
-          return { ...prev, tabs: sorted };
-        });
+        showTabOrder(order);
         window.api?.tabs.reorder(order);
       }
       // Don't let the dragged tab leave the strip.
@@ -1877,7 +1762,7 @@ function App() {
       {/* Tab Bar */}
       <div
         className={`tab-bar${draggingTab ? " dragging-tabs" : ""}`}
-        onMouseLeave={() => setFrozenTabWidth(null)}
+        onMouseLeave={() => useTabsStore.setState({ frozenTabWidth: null })}
       >
         {tabs.map((tab) => {
           const closing = closingIds.has(tab.id);
@@ -1902,7 +1787,7 @@ function App() {
                 closing && "closing",
                 isDragging && "dragging",
                 narrow && "narrow",
-                enteringTabIds.has(tab.id) && "entering",
+                enteringIds.has(tab.id) && "entering",
               ].filter(Boolean).join(" ")}
               style={{
                 width: `${effectiveTabWidth}px`,
