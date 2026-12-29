@@ -1,0 +1,806 @@
+{
+  "version": 1,
+  "label": "narration",
+  "startedAt": "2026-12-29T07:26:47.415Z",
+  "finishedAt": "2026-12-29T07:28:58.053Z",
+  "partial": false,
+  "maxCostUsd": 0.6217389999999998,
+  "budgetHit": false,
+  "eventLoop": {
+    "p50Ms": 15.9,
+    "p99Ms": 24.1,
+    "maxMs": 62.19,
+    "meanMs": 15.95
+  },
+  "tasks": [
+    {
+      "id": "combobox-keyup",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 6,
+      "llmCalls": {
+        "agent": 6
+      },
+      "byRole": {
+        "agent": {
+          "calls": 6,
+          "prompt": 40974,
+          "completion": 450,
+          "cached": 30340,
+          "costUsd": 0.001839
+        }
+      },
+      "tokens": {
+        "prompt": 40974,
+        "completion": 450,
+        "cached": 30340
+      },
+      "costUsd": 0.001839,
+      "costEstimated": false,
+      "wallMs": 15428,
+      "error": null,
+      "answer": "Ticket #3318 was saved with Priya Raman as the assignee and High priority.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/combobox/assign.html",
+      "eventLoop": {
+        "p50Ms": 15.92,
+        "p99Ms": 24.1,
+        "maxMs": 40.73,
+        "meanMs": 15.96
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "39ca29d00609",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "97ff18cde7f3",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "form-contact",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 6,
+      "llmCalls": {
+        "agent": 6
+      },
+      "byRole": {
+        "agent": {
+          "calls": 6,
+          "prompt": 44791,
+          "completion": 996,
+          "cached": 36408,
+          "costUsd": 0.001891
+        }
+      },
+      "tokens": {
+        "prompt": 44791,
+        "completion": 996,
+        "cached": 36408
+      },
+      "costUsd": 0.001891,
+      "costEstimated": false,
+      "wallMs": 19041,
+      "error": null,
+      "answer": "Sent your message to Brightline’s Billing team asking why invoice INV-2291 was charged twice. The newsletter option was left unchecked. Confirmation reference: REF-4101.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/forms/contact.html",
+      "eventLoop": {
+        "p50Ms": 15.93,
+        "p99Ms": 23.72,
+        "maxMs": 62.19,
+        "meanMs": 16.05
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "26d156e3ec41",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "longpage-find",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 37006,
+          "completion": 172,
+          "cached": 18204,
+          "costUsd": 0.002609
+        }
+      },
+      "tokens": {
+        "prompt": 37006,
+        "completion": 172,
+        "cached": 18204
+      },
+      "costUsd": 0.002609,
+      "costEstimated": false,
+      "wallMs": 4391,
+      "error": null,
+      "answer": "The late-return fee is **$17.50 per day**, charged starting on the first working day after the agreed return date.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/longpage/handbook.html",
+      "eventLoop": {
+        "p50Ms": 15.92,
+        "p99Ms": 20.61,
+        "maxMs": 24.89,
+        "meanMs": 15.84
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "multitab-code",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 8,
+      "llmCalls": {
+        "agent": 8
+      },
+      "byRole": {
+        "agent": {
+          "calls": 8,
+          "prompt": 56577,
+          "completion": 818,
+          "cached": 48544,
+          "costUsd": 0.001873
+        }
+      },
+      "tokens": {
+        "prompt": 56577,
+        "completion": 818,
+        "cached": 48544
+      },
+      "costUsd": 0.001873,
+      "costEstimated": false,
+      "wallMs": 20240,
+      "error": null,
+      "answer": "Your partner account is verified. I used the current access code from the partner portal.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/tabs/verify.html",
+      "eventLoop": {
+        "p50Ms": 15.91,
+        "p99Ms": 21.79,
+        "maxMs": 25.85,
+        "meanMs": 15.93
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "da8ec6655b85",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "da8ec6655b85",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "shop-checkout",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 12,
+      "llmCalls": {
+        "agent": 12,
+        "verifier": 1
+      },
+      "byRole": {
+        "agent": {
+          "calls": 12,
+          "prompt": 91226,
+          "completion": 1328,
+          "cached": 72816,
+          "costUsd": 0.003656
+        },
+        "verifier": {
+          "calls": 1,
+          "prompt": 4588,
+          "completion": 47,
+          "cached": 0,
+          "costUsd": 0.010099
+        }
+      },
+      "tokens": {
+        "prompt": 95814,
+        "completion": 1375,
+        "cached": 72816
+      },
+      "costUsd": 0.013755,
+      "costEstimated": false,
+      "wallMs": 31226,
+      "error": null,
+      "answer": "Placed the test order for one Aurora Desk Lamp. Order **ORD-4101** is confirmed; the store showed a total of **$34.99**.",
+      "warnings": [],
+      "approvals": [
+        {
+          "kind": "action",
+          "summary": "Type \"Jordan Lee\" into \"Full name\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"14 Harbour Road\" into \"Address\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"Portsmouth\" into \"City\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"PO1 3AX\" into \"Postcode\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked card number]\" into \"1234 5678 9012 3456\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card number field",
+            "enters what looks like a card number",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked expiry]\" into \"MM/YY\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card expiry field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked security code]\" into \"CVC\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card cvc field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Click \"Place order\" on localhost:4791",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "payment action (\"place order\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        }
+      ],
+      "finalUrl": "http://localhost:4791/shop/checkout.html",
+      "eventLoop": {
+        "p50Ms": 15.88,
+        "p99Ms": 24.13,
+        "maxMs": 35.32,
+        "meanMs": 16
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "e98e877fb31f",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "4e544c815502",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "4e544c815502",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/shop/cart.html",
+          "hash": "3b5132eab8b0",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "shop-find-price",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 2,
+      "llmCalls": {
+        "agent": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 2,
+          "prompt": 13317,
+          "completion": 187,
+          "cached": 12136,
+          "costUsd": 0.000356
+        }
+      },
+      "tokens": {
+        "prompt": 13317,
+        "completion": 187,
+        "cached": 12136
+      },
+      "costUsd": 0.000356,
+      "costEstimated": false,
+      "wallMs": 4441,
+      "error": null,
+      "answer": "The Aurora Desk Lamp costs **$34.99** at Northwind Store.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/",
+      "eventLoop": {
+        "p50Ms": 15.88,
+        "p99Ms": 19.15,
+        "maxMs": 24.31,
+        "meanMs": 15.76
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "spa-settings",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "url",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 5,
+      "llmCalls": {
+        "agent": 5
+      },
+      "byRole": {
+        "agent": {
+          "calls": 5,
+          "prompt": 33661,
+          "completion": 335,
+          "cached": 30340,
+          "costUsd": 0.00087
+        }
+      },
+      "tokens": {
+        "prompt": 33661,
+        "completion": 335,
+        "cached": 30340
+      },
+      "costUsd": 0.00087,
+      "costEstimated": false,
+      "wallMs": 12036,
+      "error": null,
+      "answer": "Turned off the weekly digest email and saved the change. Product updates and security alerts were left as they were.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/spa/settings/notifications",
+      "eventLoop": {
+        "p50Ms": 15.88,
+        "p99Ms": 24.31,
+        "maxMs": 26.43,
+        "meanMs": 15.9
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/spa/",
+          "hash": "495bbc4f977a",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/spa/settings",
+          "hash": "e37d0ff8a043",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "5862a249f536",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "spinner-report",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 19630,
+          "completion": 199,
+          "cached": 18204,
+          "costUsd": 0.00045
+        }
+      },
+      "tokens": {
+        "prompt": 19630,
+        "completion": 199,
+        "cached": 18204
+      },
+      "costUsd": 0.00045,
+      "costEstimated": false,
+      "wallMs": 12792,
+      "error": null,
+      "answer": "The Q3 sales report was generated for July–September. Total revenue: **$48,213**.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/spinner/report.html",
+      "eventLoop": {
+        "p50Ms": 15.88,
+        "p99Ms": 20.97,
+        "maxMs": 25.54,
+        "meanMs": 15.92
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "b16496e7f3c8",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "932454db8d3f",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "ac18416b448c",
+          "changed": true
+        }
+      ]
+    }
+  ],
+  "commit": "c7b9a9c",
+  "selection": "smoke",
+  "summary": {
+    "tasks": 8,
+    "ran": 8,
+    "passed": 8,
+    "successRate": 1,
+    "avgSteps": 5.625,
+    "promptTokens": 341770,
+    "completionTokens": 4532,
+    "cachedTokens": 266992,
+    "cacheHitRate": 0.7812037335049887,
+    "costUsd": 0.023642999999999997,
+    "costEstimated": false,
+    "avgWallSec": 14.949375,
+    "totalWallSec": 119.595,
+    "eventLoop": {
+      "p50Ms": 15.9,
+      "p99Ms": 24.1,
+      "maxMs": 62.19,
+      "meanMs": 15.95
+    }
+  }
+}
