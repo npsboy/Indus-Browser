@@ -44,7 +44,6 @@ type SessionsStore = {
   /** Message indexes of warning notices whose open state was flipped from its default (expanded). */
   toggledNotices: Set<number>;
   /** Agent step groups shown expanded, by the index of their first message. */
-  expandedAgentGroups: Set<number>;
   notepadFlash: boolean;
   chatInput: string;
   showAssistant: boolean;
@@ -79,7 +78,6 @@ export const useSessionsStore = create<SessionsStore>(() => ({
   expandedTips: new Set(),
   expandedNotes: new Set(),
   toggledNotices: new Set(),
-  expandedAgentGroups: new Set(),
   notepadFlash: false,
   chatInput: '',
   showAssistant: false,
@@ -116,7 +114,7 @@ export function lastRoute(messages: ChatMessage[]): 'agent' | 'chat' | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const { role, text } = messages[i];
     if (role === 'mode') return text === 'agent' ? 'agent' : 'chat';
-    if (role === 'agent') return 'agent';
+    if (role === 'agent' || role === 'narration') return 'agent';
     if (role === 'reply') sawReply = true;
     // A reply with no agent steps between it and its user message was a chat reply.
     else if (role === 'user' && sawReply) return 'chat';
@@ -154,7 +152,6 @@ function resetConversationView() {
     expandedTips: new Set(),
     expandedNotes: new Set(),
     toggledNotices: new Set(),
-    expandedAgentGroups: new Set(),
     chatApproval: null,
   });
 }

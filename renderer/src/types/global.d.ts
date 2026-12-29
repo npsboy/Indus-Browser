@@ -16,7 +16,7 @@ declare global {
   /** A sidebar conversation as main sends it (src/sessionStore.ts). */
   type SessionMode = 'agent' | 'chat' | 'auto';
   type SessionStatus = 'idle' | 'running' | 'paused' | 'done' | 'warned' | 'stopped' | 'budget' | 'stuck' | 'failed' | 'interrupted';
-  type SessionMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'mode' | 'view'; text: string };
+  type SessionMessage = { role: 'user' | 'agent' | 'narration' | 'reply' | 'warning' | 'mode' | 'view'; text: string };
   type SessionChecklistItem = { text: string; done: boolean };
   type SessionSummary = {
     id: string;
@@ -63,6 +63,7 @@ declare global {
     id: string;
     kind: "action";
     summary: string;
+    agentReason?: string;
     reasons: string[];
     tool: string;
     url?: string;
