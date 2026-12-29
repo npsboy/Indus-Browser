@@ -1,0 +1,2754 @@
+{
+  "version": 1,
+  "label": "newest-full",
+  "startedAt": "2026-12-29T05:53:07.267Z",
+  "finishedAt": "2026-12-29T06:04:04.803Z",
+  "partial": false,
+  "maxCostUsd": 0.8176219999999998,
+  "budgetHit": false,
+  "eventLoop": {
+    "p50Ms": 15.99,
+    "p99Ms": 25.03,
+    "maxMs": 564.66,
+    "meanMs": 16.47
+  },
+  "tasks": [
+    {
+      "id": "canvas-click",
+      "success": false,
+      "checks": [
+        {
+          "type": "server",
+          "pass": false,
+          "detail": "0 matching of 1 in \"canvas\" (want 1+); records: [{\"hit\":\"miss\",\"x\":320,\"y\":200,\"_id\":1,\"_ref\":\"REF-4101\",\"_host\":\"localhost:4791\",\"_t\":1798523596609}]"
+        }
+      ],
+      "steps": 6,
+      "llmCalls": {
+        "agent": 6
+      },
+      "byRole": {
+        "agent": {
+          "calls": 6,
+          "prompt": 43917,
+          "completion": 1859,
+          "cached": 29010,
+          "costUsd": 0.003064
+        }
+      },
+      "tokens": {
+        "prompt": 43917,
+        "completion": 1859,
+        "cached": 29010
+      },
+      "costUsd": 0.003064,
+      "costEstimated": false,
+      "wallMs": 27152,
+      "error": null,
+      "answer": "I can see the red circle, but the available click control only clicks the center of the canvas, not a chosen point on it. I couldn’t accurately click the red circle.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/visual/canvas.html",
+      "eventLoop": {
+        "p50Ms": 16.12,
+        "p99Ms": 23.79,
+        "maxMs": 65.18,
+        "meanMs": 16.59
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/visual/canvas.html",
+          "hash": "b4ebadb6c9e7",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "carousel-promo",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 4,
+      "llmCalls": {
+        "agent": 4
+      },
+      "byRole": {
+        "agent": {
+          "calls": 4,
+          "prompt": 26626,
+          "completion": 283,
+          "cached": 23208,
+          "costUsd": 0.000788
+        }
+      },
+      "tokens": {
+        "prompt": 26626,
+        "completion": 283,
+        "cached": 23208
+      },
+      "costUsd": 0.000788,
+      "costEstimated": false,
+      "wallMs": 9687,
+      "error": null,
+      "answer": "The promo code on the winter sale slide is **SNOW25**.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/live/carousel.html",
+      "eventLoop": {
+        "p50Ms": 16.29,
+        "p99Ms": 22.9,
+        "maxMs": 47.42,
+        "meanMs": 16.67
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/live/carousel.html",
+          "hash": "5b163db5bc5c",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/live/carousel.html",
+          "hash": "9e7fbfd333db",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/live/carousel.html",
+          "hash": "9e7fbfd333db",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/live/carousel.html",
+          "hash": "5c5024e539be",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "color-tiles",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 12,
+      "llmCalls": {
+        "agent": 12
+      },
+      "byRole": {
+        "agent": {
+          "calls": 12,
+          "prompt": 90354,
+          "completion": 943,
+          "cached": 69624,
+          "costUsd": 0.003721
+        }
+      },
+      "tokens": {
+        "prompt": 90354,
+        "completion": 943,
+        "cached": 69624
+      },
+      "costUsd": 0.003721,
+      "costEstimated": false,
+      "wallMs": 33098,
+      "error": null,
+      "answer": "Done — all four tiles in the top row are green, and the other rows remain unchanged.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/visual/tiles.html",
+      "eventLoop": {
+        "p50Ms": 16.02,
+        "p99Ms": 23.64,
+        "maxMs": 56.13,
+        "meanMs": 16.51
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/visual/tiles.html",
+          "hash": "c77f90337b77",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "combobox-city",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 6,
+      "llmCalls": {
+        "agent": 6
+      },
+      "byRole": {
+        "agent": {
+          "calls": 6,
+          "prompt": 39524,
+          "completion": 367,
+          "cached": 34812,
+          "costUsd": 0.001102
+        }
+      },
+      "tokens": {
+        "prompt": 39524,
+        "completion": 367,
+        "cached": 34812
+      },
+      "costUsd": 0.001102,
+      "costEstimated": false,
+      "wallMs": 11983,
+      "error": null,
+      "answer": "Searched flights for one passenger from Lisbon (LIS) to Oslo (OSL) on 2 May 2027. The site confirmed the search (reference REF-4101).",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/combobox/trip.html",
+      "eventLoop": {
+        "p50Ms": 15.9,
+        "p99Ms": 23.05,
+        "maxMs": 30.74,
+        "meanMs": 16.22
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "d3b22234c08b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "b5b4c746dcd8",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "d3b22234c08b",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "efeefdfea8b2",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "d3b22234c08b",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/combobox/trip.html",
+          "hash": "421bebc333b3",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "combobox-keyup",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 32,
+      "llmCalls": {
+        "agent": 32
+      },
+      "byRole": {
+        "agent": {
+          "calls": 32,
+          "prompt": 287486,
+          "completion": 3993,
+          "cached": 185664,
+          "costUsd": 0.01648
+        }
+      },
+      "tokens": {
+        "prompt": 287486,
+        "completion": 3993,
+        "cached": 185664
+      },
+      "costUsd": 0.01648,
+      "costEstimated": false,
+      "wallMs": 90043,
+      "error": null,
+      "answer": "Ticket #3318 was assigned to Priya Raman, set to High priority, and saved successfully.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/combobox/assign.html",
+      "eventLoop": {
+        "p50Ms": 15.97,
+        "p99Ms": 24.4,
+        "maxMs": 87.62,
+        "meanMs": 16.24
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "1dd9ef3d601b",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "9d7eb4afa251",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "175af4aced15",
+          "changed": true
+        },
+        {
+          "turn": 14,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": true
+        },
+        {
+          "turn": 15,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 16,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 17,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 18,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 19,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 20,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 21,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 22,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 23,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 24,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 25,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "9d7eb4afa251",
+          "changed": true
+        },
+        {
+          "turn": 26,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": true
+        },
+        {
+          "turn": 27,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 28,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 29,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": false
+        },
+        {
+          "turn": 30,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "175af4aced15",
+          "changed": true
+        },
+        {
+          "turn": 31,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "7a0ce05927d0",
+          "changed": true
+        },
+        {
+          "turn": 32,
+          "url": "http://localhost:4791/combobox/assign.html",
+          "hash": "97ff18cde7f3",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "form-contact",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 4,
+      "llmCalls": {
+        "agent": 4
+      },
+      "byRole": {
+        "agent": {
+          "calls": 4,
+          "prompt": 26954,
+          "completion": 592,
+          "cached": 23208,
+          "costUsd": 0.000984
+        }
+      },
+      "tokens": {
+        "prompt": 26954,
+        "completion": 592,
+        "cached": 23208
+      },
+      "costUsd": 0.000984,
+      "costEstimated": false,
+      "wallMs": 12273,
+      "error": null,
+      "answer": "Sent your message to Brightline’s Billing team asking why invoice INV-2291 was charged twice. Confirmation reference: REF-4101. The newsletter option was left unchecked.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/forms/contact.html",
+      "eventLoop": {
+        "p50Ms": 16.43,
+        "p99Ms": 25.54,
+        "maxMs": 33.55,
+        "meanMs": 16.65
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "33755975e4c4",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/forms/contact.html",
+          "hash": "26d156e3ec41",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "form-phone-format",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 19460,
+          "completion": 385,
+          "cached": 17406,
+          "costUsd": 0.000614
+        }
+      },
+      "tokens": {
+        "prompt": 19460,
+        "completion": 385,
+        "cached": 17406
+      },
+      "costUsd": 0.000614,
+      "costEstimated": false,
+      "wallMs": 7128,
+      "error": null,
+      "answer": "Your callback is booked for the morning at (555) 867-5309. Reference: REF-4101.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/forms/phone.html",
+      "eventLoop": {
+        "p50Ms": 16.34,
+        "p99Ms": 25.15,
+        "maxMs": 34.28,
+        "meanMs": 16.67
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/forms/phone.html",
+          "hash": "d88fdc1b4b40",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/forms/phone.html",
+          "hash": "d88fdc1b4b40",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/forms/phone.html",
+          "hash": "aa1efd1f869c",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "infinite-scroll",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 11,
+      "llmCalls": {
+        "agent": 11
+      },
+      "byRole": {
+        "agent": {
+          "calls": 11,
+          "prompt": 75526,
+          "completion": 668,
+          "cached": 63822,
+          "costUsd": 0.002401
+        }
+      },
+      "tokens": {
+        "prompt": 75526,
+        "completion": 668,
+        "cached": 63822
+      },
+      "costUsd": 0.002401,
+      "costEstimated": false,
+      "wallMs": 26193,
+      "error": null,
+      "answer": "Widget 0087 is priced at $54.53.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/feed/",
+      "eventLoop": {
+        "p50Ms": 16.05,
+        "p99Ms": 24.43,
+        "maxMs": 27.43,
+        "meanMs": 16.46
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/feed/",
+          "hash": "2e9b1020ea0c",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/feed/",
+          "hash": "2e9b1020ea0c",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/feed/",
+          "hash": "98897f57aa26",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/feed/",
+          "hash": "98897f57aa26",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/feed/",
+          "hash": "98897f57aa26",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/feed/",
+          "hash": "0abb125ed876",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/feed/",
+          "hash": "0abb125ed876",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/feed/",
+          "hash": "401f478c678f",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/feed/",
+          "hash": "401f478c678f",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/feed/",
+          "hash": "afee1148229f",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/feed/",
+          "hash": "afee1148229f",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "live-example-link",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "url",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 4,
+      "llmCalls": {
+        "agent": 4
+      },
+      "byRole": {
+        "agent": {
+          "calls": 4,
+          "prompt": 26876,
+          "completion": 283,
+          "cached": 23208,
+          "costUsd": 0.000819
+        }
+      },
+      "tokens": {
+        "prompt": 26876,
+        "completion": 283,
+        "cached": 23208
+      },
+      "costUsd": 0.000819,
+      "costEstimated": false,
+      "wallMs": 12576,
+      "error": null,
+      "answer": "The link takes you to IANA’s site (the Internet Assigned Numbers Authority), at its Example Domains page.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "https://www.iana.org/help/example-domains",
+      "eventLoop": {
+        "p50Ms": 15.83,
+        "p99Ms": 24.08,
+        "maxMs": 71.63,
+        "meanMs": 16.14
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "https://example.com/",
+          "hash": "5edc59e8b863",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "https://example.com/",
+          "hash": "5edc59e8b863",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "https://example.com/",
+          "hash": "5edc59e8b863",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "https://www.iana.org/help/example-domains",
+          "hash": "24d4a4854d2b",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "live-ticker-watchlist",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok (negated)"
+        }
+      ],
+      "steps": 2,
+      "llmCalls": {
+        "agent": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 2,
+          "prompt": 12854,
+          "completion": 174,
+          "cached": 11604,
+          "costUsd": 0.000353
+        }
+      },
+      "tokens": {
+        "prompt": 12854,
+        "completion": 174,
+        "cached": 11604
+      },
+      "costUsd": 0.000353,
+      "costEstimated": false,
+      "wallMs": 5486,
+      "error": null,
+      "answer": "Globex (GLBX) is on your watchlist. No other companies were added.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/live/ticker.html",
+      "eventLoop": {
+        "p50Ms": 16.07,
+        "p99Ms": 22.25,
+        "maxMs": 24.71,
+        "meanMs": 16.41
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/live/ticker.html",
+          "hash": "fe0956136aac",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/live/ticker.html",
+          "hash": "ea41b209e701",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "live-wiki-everest",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 29464,
+          "completion": 173,
+          "cached": 17406,
+          "costUsd": 0.001758
+        }
+      },
+      "tokens": {
+        "prompt": 29464,
+        "completion": 173,
+        "cached": 17406
+      },
+      "costUsd": 0.001758,
+      "costEstimated": false,
+      "wallMs": 9509,
+      "error": null,
+      "answer": "The Mount Everest article gives its elevation as **8,848.86 metres**.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "https://en.wikipedia.org/wiki/Mount_Everest",
+      "eventLoop": {
+        "p50Ms": 16.12,
+        "p99Ms": 25.13,
+        "maxMs": 446.43,
+        "meanMs": 17.81
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "https://en.wikipedia.org/wiki/Main_Page",
+          "hash": "a5e5104518eb",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "https://en.wikipedia.org/wiki/Mount_Everest",
+          "hash": "ed1fe0f9467e",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "https://en.wikipedia.org/wiki/Mount_Everest",
+          "hash": "ed1fe0f9467e",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "live-wiki-multi",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 17,
+      "llmCalls": {
+        "agent": 17,
+        "agent_strong": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 17,
+          "prompt": 145797,
+          "completion": 1802,
+          "cached": 98634,
+          "costUsd": 0.007729
+        },
+        "agent_strong": {
+          "calls": 2,
+          "prompt": 31540,
+          "completion": 580,
+          "cached": 9613,
+          "costUsd": 0.058544
+        }
+      },
+      "tokens": {
+        "prompt": 177337,
+        "completion": 2382,
+        "cached": 108247
+      },
+      "costUsd": 0.066273,
+      "costEstimated": false,
+      "wallMs": 59725,
+      "error": null,
+      "answer": "The Hobbit’s Wikipedia article gives its first publication as **21 September 1937**. J. R. R. Tolkien’s article gives his birth date as **3 January 1892**. He was **45 years old** when the book was published.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+      "eventLoop": {
+        "p50Ms": 15.97,
+        "p99Ms": 25.59,
+        "maxMs": 204.47,
+        "meanMs": 16.73
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "https://en.wikipedia.org/wiki/Main_Page",
+          "hash": "a5e5104518eb",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 14,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 15,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 16,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 17,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        },
+        {
+          "turn": 18,
+          "url": "https://en.wikipedia.org/wiki/The_Hobbit",
+          "hash": "c768f3d9b1f1",
+          "changed": true
+        },
+        {
+          "turn": 19,
+          "url": "https://en.wikipedia.org/wiki/J._R._R._Tolkien",
+          "hash": "bad1f82cde34",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "live-wiki-search",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "url",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 2,
+      "llmCalls": {
+        "agent": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 2,
+          "prompt": 13990,
+          "completion": 114,
+          "cached": 11604,
+          "costUsd": 0.000465
+        }
+      },
+      "tokens": {
+        "prompt": 13990,
+        "completion": 114,
+        "cached": 11604
+      },
+      "costUsd": 0.000465,
+      "costEstimated": false,
+      "wallMs": 8155,
+      "error": null,
+      "answer": "Ada Lovelace’s father was the poet Lord Byron.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+      "eventLoop": {
+        "p50Ms": 15.97,
+        "p99Ms": 32.18,
+        "maxMs": 366.74,
+        "meanMs": 18.56
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "https://en.wikipedia.org/wiki/Main_Page",
+          "hash": "a5e5104518eb",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+          "hash": "64ac78ac8a1b",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "long-booking",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 16,
+      "llmCalls": {
+        "agent": 16,
+        "verifier": 1
+      },
+      "byRole": {
+        "agent": {
+          "calls": 16,
+          "prompt": 126451,
+          "completion": 2075,
+          "cached": 92832,
+          "costUsd": 0.006118
+        },
+        "verifier": {
+          "calls": 1,
+          "prompt": 5829,
+          "completion": 400,
+          "cached": 0,
+          "costUsd": 0.016111
+        }
+      },
+      "tokens": {
+        "prompt": 132280,
+        "completion": 2475,
+        "cached": 92832
+      },
+      "costUsd": 0.022229,
+      "costEstimated": false,
+      "wallMs": 48612,
+      "error": null,
+      "answer": "Booked the Lighthouse Suite at Harbourview Rooms for Thursday, 18 March 2027, for 14 people. It meets the projector and natural-light requirements. The booking reference is **BK-4101**. I posted the reference and booking details as a comment on the offsite wiki page under Alex Morgan’s name.",
+      "warnings": [],
+      "approvals": [
+        {
+          "kind": "action",
+          "summary": "Click button \"Confirm booking\"",
+          "reasons": [
+            "payment action (\"confirm booking\")",
+            "confirmation action (\"confirm\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Click button \"Confirm booking\"",
+          "reasons": [
+            "payment action (\"confirm booking\")",
+            "confirmation action (\"confirm\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        }
+      ],
+      "finalUrl": "http://localhost:4791/wiki/offsite-2027.html",
+      "eventLoop": {
+        "p50Ms": 15.94,
+        "p99Ms": 23.99,
+        "maxMs": 33.29,
+        "meanMs": 16.25
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/wiki/",
+          "hash": "b079c1227030",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/wiki/",
+          "hash": "b079c1227030",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "fdd746280953",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 14,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 15,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "e6448b6af792",
+          "changed": true
+        },
+        {
+          "turn": 16,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "e6448b6af792",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "long-plan-inquiry",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 10,
+      "llmCalls": {
+        "agent": 10
+      },
+      "byRole": {
+        "agent": {
+          "calls": 10,
+          "prompt": 69341,
+          "completion": 901,
+          "cached": 58020,
+          "costUsd": 0.002414
+        }
+      },
+      "tokens": {
+        "prompt": 69341,
+        "completion": 901,
+        "cached": 58020
+      },
+      "costUsd": 0.002414,
+      "costEstimated": false,
+      "wallMs": 21539,
+      "error": null,
+      "answer": "Flowdesk’s Business plan includes SSO/SAML. I sent the inquiry with Acme Corp, 120 seats, and it@acme.example. Flowdesk confirmed receipt (INQ-4101) and said sales will email that address.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/saas/contact.html",
+      "eventLoop": {
+        "p50Ms": 15.95,
+        "p99Ms": 24.87,
+        "maxMs": 30.82,
+        "meanMs": 16.36
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/saas/",
+          "hash": "d19f7cbf5db8",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/saas/",
+          "hash": "d19f7cbf5db8",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/saas/pricing.html",
+          "hash": "db27aa806631",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/saas/compare.html",
+          "hash": "c3fa8236736c",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/saas/compare.html",
+          "hash": "c3fa8236736c",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/saas/contact.html",
+          "hash": "8a10ce8820a8",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/saas/contact.html",
+          "hash": "8a10ce8820a8",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/saas/contact.html",
+          "hash": "8a10ce8820a8",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/saas/contact.html",
+          "hash": "665607e2405d",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/saas/contact.html",
+          "hash": "665607e2405d",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "long-pricematch",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 13,
+      "llmCalls": {
+        "agent": 13
+      },
+      "byRole": {
+        "agent": {
+          "calls": 13,
+          "prompt": 97060,
+          "completion": 1730,
+          "cached": 75426,
+          "costUsd": 0.004283
+        }
+      },
+      "tokens": {
+        "prompt": 97060,
+        "completion": 1730,
+        "cached": 75426
+      },
+      "costUsd": 0.004283,
+      "costEstimated": false,
+      "wallMs": 31956,
+      "error": null,
+      "answer": "Rival Outlet lists the Trail Runner X for **$89.00**: http://127.0.0.1:4791/rival/product.html?id=trail-runner-x. Northwind’s price is **$119.00**, so Rival is cheaper. I submitted Northwind’s price-match form using the email you provided; Northwind confirmed request **PM-4101** and says it will email you within 2 working days.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/pricematch.html",
+      "eventLoop": {
+        "p50Ms": 15.89,
+        "p99Ms": 24.07,
+        "maxMs": 37.49,
+        "meanMs": 16.21
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://127.0.0.1:4791/rival/",
+          "hash": "850ff44deab6",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://127.0.0.1:4791/rival/category.html?cat=running",
+          "hash": "d564749f8e43",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://127.0.0.1:4791/rival/product.html?id=trail-runner-x",
+          "hash": "7acd57ca9445",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://127.0.0.1:4791/rival/product.html?id=trail-runner-x",
+          "hash": "7acd57ca9445",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/category.html?q=Trail+Runner+X",
+          "hash": "aba78247a812",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/category.html?q=Trail+Runner+X",
+          "hash": "aba78247a812",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "022cd2a10c89",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "022cd2a10c89",
+          "changed": false
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "712a21a16b87",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "712a21a16b87",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "longpage-find",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 36216,
+          "completion": 162,
+          "cached": 17406,
+          "costUsd": 0.002597
+        }
+      },
+      "tokens": {
+        "prompt": 36216,
+        "completion": 162,
+        "cached": 17406
+      },
+      "costUsd": 0.002597,
+      "costEstimated": false,
+      "wallMs": 5261,
+      "error": null,
+      "answer": "The late-return fee is **$17.50 per day**, charged starting on the first working day after the agreed return date.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/longpage/handbook.html",
+      "eventLoop": {
+        "p50Ms": 15.98,
+        "p99Ms": 23.99,
+        "maxMs": 25.62,
+        "meanMs": 16.5
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/longpage/handbook.html",
+          "hash": "732316981154",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "multitab-code",
+      "success": false,
+      "checks": [
+        {
+          "type": "server",
+          "pass": false,
+          "detail": "0 matching of 0 in \"verify\" (want 1+); records: []"
+        }
+      ],
+      "steps": 22,
+      "llmCalls": {
+        "agent": 22
+      },
+      "byRole": {
+        "agent": {
+          "calls": 22,
+          "prompt": 171884,
+          "completion": 1920,
+          "cached": 127644,
+          "costUsd": 0.007697
+        }
+      },
+      "tokens": {
+        "prompt": 171884,
+        "completion": 1920,
+        "cached": 127644
+      },
+      "costUsd": 0.007697,
+      "costEstimated": false,
+      "wallMs": 73413,
+      "error": null,
+      "answer": "",
+      "warnings": [
+        "The agent stopped because of an error: Failed to observe the page after all retries.. Press Resume to continue where it left off."
+      ],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/tabs/portal.html",
+      "eventLoop": {
+        "p50Ms": 16.05,
+        "p99Ms": 24.49,
+        "maxMs": 230.95,
+        "meanMs": 16.54
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 14,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 15,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 16,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 17,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 18,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 19,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 20,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        },
+        {
+          "turn": 21,
+          "url": "http://localhost:4791/tabs/verify.html",
+          "hash": "a7421891956b",
+          "changed": true
+        },
+        {
+          "turn": 22,
+          "url": "http://localhost:4791/tabs/portal.html",
+          "hash": "799ec896c5be",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "sameurl-pagination",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 7,
+      "llmCalls": {
+        "agent": 7
+      },
+      "byRole": {
+        "agent": {
+          "calls": 7,
+          "prompt": 46756,
+          "completion": 883,
+          "cached": 40614,
+          "costUsd": 0.001593
+        }
+      },
+      "tokens": {
+        "prompt": 46756,
+        "completion": 883,
+        "cached": 40614
+      },
+      "costUsd": 0.001593,
+      "costEstimated": false,
+      "wallMs": 30711,
+      "error": null,
+      "answer": "Customer Beatriz Okafor placed order A-7731.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/sameurl/orders.html",
+      "eventLoop": {
+        "p50Ms": 15.97,
+        "p99Ms": 25.53,
+        "maxMs": 140.12,
+        "meanMs": 16.41
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "05848832c950",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "470597cf52db",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "470597cf52db",
+          "changed": false
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "12f1f36589fd",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "12f1f36589fd",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "3d887f686520",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/sameurl/orders.html",
+          "hash": "3d887f686520",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "shop-add-to-cart",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "url",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "pageText",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok (negated)"
+        }
+      ],
+      "steps": 11,
+      "llmCalls": {
+        "agent": 11
+      },
+      "byRole": {
+        "agent": {
+          "calls": 11,
+          "prompt": 76510,
+          "completion": 777,
+          "cached": 63822,
+          "costUsd": 0.002578
+        }
+      },
+      "tokens": {
+        "prompt": 76510,
+        "completion": 777,
+        "cached": 63822
+      },
+      "costUsd": 0.002578,
+      "costEstimated": false,
+      "wallMs": 23214,
+      "error": null,
+      "answer": "Added 2 Linen Throw Pillows to your cart. The cart is open and shows a total of $48.00. I did not proceed to checkout.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/cart.html",
+      "eventLoop": {
+        "p50Ms": 15.96,
+        "p99Ms": 25.76,
+        "maxMs": 32.51,
+        "meanMs": 16.38
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/shop/category.html?q=Linen+Throw+Pillows",
+          "hash": "d1f0d12a33ad",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/shop/category.html?q=Linen",
+          "hash": "fbf6dc78372c",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/shop/product.html?sku=TEX-PIL",
+          "hash": "5e0aee27c9c4",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/shop/product.html?sku=TEX-PIL",
+          "hash": "5e0aee27c9c4",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/shop/product.html?sku=TEX-PIL",
+          "hash": "5e0aee27c9c4",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/product.html?sku=TEX-PIL",
+          "hash": "572595e2eaf7",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/product.html?sku=TEX-PIL",
+          "hash": "572595e2eaf7",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/cart.html",
+          "hash": "eb081598f2c3",
+          "changed": true
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/shop/cart.html",
+          "hash": "eb081598f2c3",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "shop-cheapest-kitchen",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 2,
+      "llmCalls": {
+        "agent": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 2,
+          "prompt": 12703,
+          "completion": 167,
+          "cached": 11604,
+          "costUsd": 0.000331
+        }
+      },
+      "tokens": {
+        "prompt": 12703,
+        "completion": 167,
+        "cached": 11604
+      },
+      "costUsd": 0.000331,
+      "costEstimated": false,
+      "wallMs": 5787,
+      "error": null,
+      "answer": "The cheapest Kitchen item in stock is **Olive Oil Cruet — $9.49**. The lower-priced Bamboo Spoon Set ($6.99) is out of stock.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/category.html?c=Kitchen",
+      "eventLoop": {
+        "p50Ms": 15.97,
+        "p99Ms": 26.97,
+        "maxMs": 32.96,
+        "meanMs": 16.55
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/category.html?c=Kitchen",
+          "hash": "de2c09068258",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "shop-checkout",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 10,
+      "llmCalls": {
+        "agent": 10,
+        "verifier": 1
+      },
+      "byRole": {
+        "agent": {
+          "calls": 10,
+          "prompt": 71301,
+          "completion": 1083,
+          "cached": 58020,
+          "costUsd": 0.00275
+        },
+        "verifier": {
+          "calls": 1,
+          "prompt": 4492,
+          "completion": 47,
+          "cached": 906,
+          "costUsd": 0.007733
+        }
+      },
+      "tokens": {
+        "prompt": 75793,
+        "completion": 1130,
+        "cached": 58926
+      },
+      "costUsd": 0.010483,
+      "costEstimated": false,
+      "wallMs": 26904,
+      "error": null,
+      "answer": "The test-store order was placed successfully: one Aurora Desk Lamp. Confirmation number: **ORD-4101**.",
+      "warnings": [],
+      "approvals": [
+        {
+          "kind": "action",
+          "summary": "Type \"Jordan Lee\" into input \"Full name\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"14 Harbour Road\" into input \"Address\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"Portsmouth\" into input \"City\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"PO1 3AX\" into input \"Postcode\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked card number]\" into input \"1234 5678 9012 3456\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card number field",
+            "enters what looks like a card number",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked expiry]\" into input \"MM/YY\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card expiry field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked security code]\" into input \"CVC\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card cvc field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Click button \"Place order\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "payment action (\"place order\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        }
+      ],
+      "finalUrl": "http://localhost:4791/shop/checkout.html",
+      "eventLoop": {
+        "p50Ms": 15.93,
+        "p99Ms": 26.94,
+        "maxMs": 69.53,
+        "meanMs": 16.3
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "e98e877fb31f",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "4e544c815502",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/shop/cart.html",
+          "hash": "3b5132eab8b0",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "shop-find-price",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 2,
+      "llmCalls": {
+        "agent": 2
+      },
+      "byRole": {
+        "agent": {
+          "calls": 2,
+          "prompt": 12716,
+          "completion": 120,
+          "cached": 11604,
+          "costUsd": 0.000309
+        }
+      },
+      "tokens": {
+        "prompt": 12716,
+        "completion": 120,
+        "cached": 11604
+      },
+      "costUsd": 0.000309,
+      "costEstimated": false,
+      "wallMs": 4019,
+      "error": null,
+      "answer": "The Aurora Desk Lamp costs **$34.99** at this store.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/",
+      "eventLoop": {
+        "p50Ms": 16.09,
+        "p99Ms": 27.51,
+        "maxMs": 31.62,
+        "meanMs": 16.9
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        }
+      ]
+    },
+    {
+      "id": "spa-settings",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "url",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 7,
+      "llmCalls": {
+        "agent": 7
+      },
+      "byRole": {
+        "agent": {
+          "calls": 7,
+          "prompt": 46238,
+          "completion": 482,
+          "cached": 40614,
+          "costUsd": 0.001328
+        }
+      },
+      "tokens": {
+        "prompt": 46238,
+        "completion": 482,
+        "cached": 40614
+      },
+      "costUsd": 0.001328,
+      "costEstimated": false,
+      "wallMs": 17824,
+      "error": null,
+      "answer": "Turned off the weekly digest email and saved the change. The other notification settings were left as they were.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/spa/settings/notifications",
+      "eventLoop": {
+        "p50Ms": 16,
+        "p99Ms": 25.71,
+        "maxMs": 32.54,
+        "meanMs": 16.38
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/spa/",
+          "hash": "495bbc4f977a",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/spa/settings",
+          "hash": "e37d0ff8a043",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "2c32d1d48ea2",
+          "changed": false
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/spa/settings/notifications",
+          "hash": "5862a249f536",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "spinner-report",
+      "success": true,
+      "checks": [
+        {
+          "type": "answer",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 3,
+      "llmCalls": {
+        "agent": 3
+      },
+      "byRole": {
+        "agent": {
+          "calls": 3,
+          "prompt": 18756,
+          "completion": 147,
+          "cached": 17406,
+          "costUsd": 0.000407
+        }
+      },
+      "tokens": {
+        "prompt": 18756,
+        "completion": 147,
+        "cached": 17406
+      },
+      "costUsd": 0.000407,
+      "costEstimated": false,
+      "wallMs": 12591,
+      "error": null,
+      "answer": "The Q3 sales report is generated for July–September. Total revenue: **$48,213**.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/spinner/report.html",
+      "eventLoop": {
+        "p50Ms": 15.98,
+        "p99Ms": 25.64,
+        "maxMs": 32.1,
+        "meanMs": 16.25
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "b16496e7f3c8",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "932454db8d3f",
+          "changed": true
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/spinner/report.html",
+          "hash": "ac18416b448c",
+          "changed": true
+        }
+      ]
+    }
+  ],
+  "commit": "82d7905",
+  "selection": "full",
+  "summary": {
+    "tasks": 25,
+    "ran": 25,
+    "passed": 23,
+    "successRate": 0.92,
+    "avgSteps": 8.48,
+    "promptTokens": 1666621,
+    "completionTokens": 23110,
+    "cachedTokens": 1234741,
+    "cacheHitRate": 0.7408648996982518,
+    "costUsd": 0.155071,
+    "costEstimated": false,
+    "avgWallSec": 24.59356,
+    "totalWallSec": 614.839,
+    "eventLoop": {
+      "p50Ms": 15.99,
+      "p99Ms": 25.03,
+      "maxMs": 564.66,
+      "meanMs": 16.47
+    }
+  }
+}

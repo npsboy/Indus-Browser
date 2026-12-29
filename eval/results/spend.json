@@ -1,6 +1,6 @@
 {
   "limitUsd": 1.9,
-  "totalUsd": 1.082378,
+  "totalUsd": 1.237449,
   "runs": [
     {
       "file": "2026-12-24T15-36-36_debug1.json",
@@ -80,6 +80,14 @@
       "date": "2026-12-29T05:18:50.628Z",
       "tasks": 8,
       "costUsd": 0.031553,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-29T05-53-04_newest-full.json",
+      "label": "newest-full",
+      "date": "2026-12-29T06:04:06.826Z",
+      "tasks": 25,
+      "costUsd": 0.155071,
       "estimated": false
     }
   ]
