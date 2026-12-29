@@ -371,7 +371,6 @@ const sessions = {
     /** Hands `text` to the conversation's agent; `chatContext` is the Chat tab's conversation when it comes from there. */
     runTask: (request: { sessionId: string; text: string; mode: 'agent' | 'chat' | 'auto'; chatContext?: ChatTurn[] }): Promise<any> =>
         ipcRenderer.invoke('sessions:run-task', request),
-    setMode: (sessionId: string, mode: 'agent' | 'chat' | 'auto') => ipcRenderer.send('sessions:set-mode', sessionId, mode),
     rename: (sessionId: string, title: string) => ipcRenderer.send('sessions:rename', sessionId, title),
     remove: (sessionId: string) => ipcRenderer.send('sessions:delete', sessionId),
     respondChatApproval: (sessionId: string, id: string, decision: 'allow' | 'deny') => ipcRenderer.send('sessions:chat-approval-response', sessionId, id, decision),

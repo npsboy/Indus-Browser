@@ -1328,10 +1328,6 @@ ipcMain.handle("sessions:run-task", (event, request: { sessionId?: unknown; text
     return { error: false };
 });
 
-ipcMain.on("sessions:set-mode", (event, sessionId: unknown, mode: unknown) => {
-    if (sessionVisibleTo(event.sender, sessionId) && isSessionMode(mode)) sessionStore.update(sessionId, { mode });
-});
-
 ipcMain.on("sessions:rename", (event, sessionId: unknown, title: unknown) => {
     if (!sessionVisibleTo(event.sender, sessionId) || typeof title !== "string" || !title.trim()) return;
     sessionStore.update(sessionId, { title: title.trim(), titled: true });

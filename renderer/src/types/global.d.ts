@@ -156,7 +156,6 @@ declare global {
         get: (sessionId: string) => Promise<SessionView | null>;
         send: (request: { sessionId: string; text: string; mode: SessionMode; imageUrl?: string; activeTab?: { url: string; title?: string; webContentsId?: number } }) => Promise<{ error: boolean; text?: string }>;
         runTask: (request: { sessionId: string; text: string; mode: SessionMode; chatContext?: ChatTurn[] }) => Promise<{ error: boolean; text?: string }>;
-        setMode: (sessionId: string, mode: SessionMode) => void;
         rename: (sessionId: string, title: string) => void;
         remove: (sessionId: string) => void;
         respondChatApproval: (sessionId: string, id: string, decision: ApprovalDecision) => void;

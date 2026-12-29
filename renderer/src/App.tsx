@@ -1108,12 +1108,6 @@ function App() {
     if (sessionId === currentSessionIdRef.current) startNewSidebarSession();
   }
 
-  /** The mode picker: the open conversation (if it exists yet) keeps the mode it's switched to. */
-  function changeAssistantMode(mode: AssistantMode) {
-    setAssistantMode(mode);
-    if (sessionSummaries[currentSessionIdRef.current]) window.api?.sessions.setMode(currentSessionIdRef.current, mode);
-  }
-
   // The session list, then its changes.
   useEffect(() => {
     let cancelled = false;
@@ -1129,13 +1123,21 @@ function App() {
         for (const summary of list) if (!next[summary.id]) next[summary.id] = summary;
         return next;
       });
-      list.forEach(applyRunState);
+      list.forEach(summary => {
+        applyRunState(summary);
+        if (!knownModes.has(summary.id)) knownModes.set(summary.id, summary.mode);
+      });
     }).catch(() => {});
+    // The last mode main reported per conversation. The picker follows only changes main makes
+    // (a chat handing a task to the agent and getting it back); a conversation takes the picked
+    // mode with its next message.
+    const knownModes = new Map<string, SessionMode>();
     const offSummary = window.api?.sessions.onSummary(summary => {
       setSessionSummaries(prev => ({ ...prev, [summary.id]: summary }));
       applyRunState(summary);
-      // The mode changes under the open conversation when a chat hands a task to the agent and gets it back.
-      if (summary.id === currentSessionIdRef.current) setAssistantMode(summary.mode);
+      const previous = knownModes.get(summary.id);
+      knownModes.set(summary.id, summary.mode);
+      if (previous && previous !== summary.mode && summary.id === currentSessionIdRef.current) setAssistantMode(summary.mode);
     });
     const offRemoved = window.api?.sessions.onRemoved(id => {
       setSessionSummaries(prev => {
@@ -3930,7 +3932,7 @@ function App() {
                           key={mode}
                           className="assistant-mode-item"
                           title={mode === 'auto' ? 'Chat that hands browser tasks to the agent, then comes back' : undefined}
-                          onClick={() => { changeAssistantMode(mode); setShowAssistantMenu(false); }}
+                          onClick={() => { setAssistantMode(mode); setShowAssistantMenu(false); }}
                         >
                           {ASSISTANT_MODE_LABELS[mode]}
                         </div>
