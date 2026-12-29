@@ -46,8 +46,6 @@ const isHistoryUrl = (url: string) => url === HISTORY_URL;
 const isCookiesUrl = (url: string) => url.startsWith(COOKIES_URL);
 const isSettingsUrl = (url: string) => url === SETTINGS_URL;
 
-// Chrome's zoom presets.
-const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 const TAB_CLOSE_ANIMATION_MS = 150;
 const TAB_GAP = 6;
 
@@ -64,31 +62,6 @@ function TabFavicon({ src }: { src?: string | null }) {
     </svg>
   );
 }
-
-function nextZoomStep(current: number, direction: 1 | -1) {
-  if (direction === 1) return ZOOM_STEPS.find((z) => z > current + 0.001) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
-  return [...ZOOM_STEPS].reverse().find((z) => z < current - 0.001) ?? ZOOM_STEPS[0];
-}
-
-// Pinch-zoom view of a webview: transform `translate(x, y) scale(scale)` with origin 0 0.
-type PinchView = { scale: number; x: number; y: number };
-const PINCH_IDENTITY: PinchView = { scale: 1, x: 0, y: 0 };
-
-// Keep the scaled webview covering its own box, so no gap ever shows at the edges.
-function clampPinchView(view: PinchView, width: number, height: number): PinchView {
-  if (view.scale <= 1) return PINCH_IDENTITY;
-  const clamp = (v: number, min: number) => Math.max(min, Math.min(0, v));
-  return { scale: view.scale, x: clamp(view.x, width * (1 - view.scale)), y: clamp(view.y, height * (1 - view.scale)) };
-}
-
-// Runtime-only, per-tab state that shouldn't be persisted with the tab list.
-type TabRuntime = {
-  zoom?: number;
-  pinch?: number;
-  audible?: boolean;
-  muted?: boolean;
-  error?: { kind: "load"; code: number; description: string; url: string } | { kind: "crash" };
-};
 
 type OmniboxSuggestion = {
   kind: "search" | "url" | "history" | "tab";
@@ -140,137 +113,21 @@ function loadHistory(): HistoryEntry[] {
   }
 }
 
-function guessFaviconUrl(pageUrl: string): string | null {
+// Main owns the tabs now (src/tabManager.ts). What the UI renders is main's TabSnapshot.
+type Tab = TabSnapshot;
+
+// Before tabs moved to main, regular windows kept them in localStorage (incognito in
+// sessionStorage). Handed to main once, which uses it only if it has nothing saved yet.
+function readLegacyTabs(): unknown {
   try {
-    const u = new URL(pageUrl);
-    return `https://www.google.com/s2/favicons?sz=64&domain=${u.hostname}`;
+    const raw = (IS_INCOGNITO ? window.sessionStorage : window.localStorage).getItem(TAB_STATE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
 
-type Tab = {
-  id: string;
-  url: string;
-  title?: string;
-  isActive: boolean;
-  faviconUrl?: string | null;
-  isLoading?: boolean;
-  history: string[];
-  historyIndex: number;
-};
-
-const DEFAULT_TABS: Tab[] = [
-  {
-    id: "1Kw345fg178",
-    url: "https://example.com",
-    isActive: false,
-    title: "Example",
-    faviconUrl: null,
-    isLoading: false,
-    history: ["https://example.com"],
-    historyIndex: 0,
-  },
-  {
-    id: "2witsnghfiw",
-    url: "https://github.com",
-    isActive: true,
-    title: "GitHub",
-    faviconUrl: null,
-    isLoading: false,
-    history: ["https://github.com"],
-    historyIndex: 0,
-  },
-];
-
-// A fresh incognito window opens a single tab: a New Tab, or the link it was opened for.
-function incognitoStartTabs(): Tab[] {
-  const url = WINDOW_CONFIG.initialUrl ?? NEW_TAB_URL;
-  const isPage = !isInternalUrl(url);
-  return [{
-    id: crypto.randomUUID(),
-    url,
-    title: isPage ? undefined : "New Tab",
-    isActive: true,
-    faviconUrl: isPage ? guessFaviconUrl(url) : null,
-    isLoading: isPage,
-    history: [url],
-    historyIndex: 0,
-  }];
-}
-
-function defaultTabs(): Tab[] {
-  return IS_INCOGNITO ? incognitoStartTabs() : cloneTabs(DEFAULT_TABS);
-}
-
-// Regular windows restore their tabs across launches (localStorage). Incognito
-// tabs go in sessionStorage instead: private to this window, kept across a
-// reload of the UI, and gone with the window and its in-memory session.
-function tabStateStorage(): Storage {
-  return IS_INCOGNITO ? window.sessionStorage : window.localStorage;
-}
-
-function cloneTabs(tabs: Tab[]): Tab[] {
-  return tabs.map((tab) => ({
-    ...tab,
-    history: [...tab.history],
-  }));
-}
-
-function normalizeTabs(tabs: unknown): Tab[] {
-  if (!Array.isArray(tabs) || tabs.length === 0) {
-    return defaultTabs();
-  }
-
-  const normalizedTabs = tabs
-    .map((tab: any) => {
-      const url = typeof tab?.url === "string" && tab.url ? tab.url : NEW_TAB_URL;
-      const history = Array.isArray(tab?.history)
-        ? tab.history.filter((entry: unknown): entry is string => typeof entry === "string" && entry.length > 0)
-        : [];
-      const resolvedHistory = history.length > 0 ? history : [url];
-      const resolvedHistoryIndex = typeof tab?.historyIndex === "number"
-        ? Math.min(Math.max(0, Math.floor(tab.historyIndex)), resolvedHistory.length - 1)
-        : resolvedHistory.length - 1;
-
-      return {
-        id: typeof tab?.id === "string" && tab.id ? tab.id : crypto.randomUUID(),
-        url,
-        title: typeof tab?.title === "string" ? tab.title : undefined,
-        isActive: Boolean(tab?.isActive),
-        faviconUrl: isInternalUrl(url)
-          ? null
-          : (typeof tab?.faviconUrl === "string" || tab?.faviconUrl === null ? tab.faviconUrl : null),
-        isLoading: isInternalUrl(url) ? false : Boolean(tab?.isLoading),
-        history: resolvedHistory,
-        historyIndex: resolvedHistoryIndex,
-      } as Tab;
-    })
-    .filter((tab: Tab) => typeof tab.url === "string" && tab.url.length > 0);
-
-  if (normalizedTabs.length === 0) {
-    return defaultTabs();
-  }
-
-  if (!normalizedTabs.some((tab) => tab.isActive)) {
-    normalizedTabs[normalizedTabs.length - 1].isActive = true;
-  }
-
-  return normalizedTabs;
-}
-
-function loadPersistedTabs(): Tab[] {
-  try {
-    const raw = tabStateStorage().getItem(TAB_STATE_STORAGE_KEY);
-    if (!raw) {
-      return defaultTabs();
-    }
-
-    return normalizeTabs(JSON.parse(raw));
-  } catch {
-    return defaultTabs();
-  }
-}
+const EMPTY_TABS_STATE: TabsState = { tabs: [], closedCount: 0, agentTabs: {} };
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -340,7 +197,7 @@ function parseSearchRoute(value: unknown): SearchRoute | null {
 
 /**
  * Closes a popover on an outside press or when the window loses focus. Clicks
- * into a <webview> never reach this document, but they do blur the window.
+ * into a page view never reach this document, but they do blur the window.
  */
 function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, onClose: () => void) {
   const onCloseRef = useRef(onClose);
@@ -365,11 +222,7 @@ function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, onClose: 
 function App() {
 
   function activateTab(targetId: string) {
-    setTabs((currentTabs) =>
-      currentTabs.some((tab) => tab.id === targetId && !tab.isActive)
-        ? currentTabs.map((tab) => ({ ...tab, isActive: tab.id === targetId }))
-        : currentTabs
-    );
+    window.api?.tabs.activate(targetId);
     focusTabContent(targetId);
   }
 
@@ -381,12 +234,10 @@ function App() {
         focusAddressBar(true);
         return;
       }
-      (webviewRefs.current.get(tabId) as any)?.focus?.();
+      window.api?.tabs.focusPage(tabId);
     });
   }
 
-  // Tabs opened from a page land right after it (and after earlier tabs it opened).
-  const openerByTabRef = useRef<Map<string, string>>(new Map());
   const [enteringTabIds, setEnteringTabIds] = useState<Set<string>>(new Set());
 
   function markTabEntering(tabId: string) {
@@ -400,30 +251,11 @@ function App() {
     }, 260);
   }
 
+  /** Opens a tab (main places it: after its opener and the opener's earlier tabs). Returns its id. */
   function addTab(newUrl: string, opts: { background?: boolean; openerId?: string } = {}) {
     const isLoadableUrl = !isInternalUrl(newUrl);
-    const newTab: Tab = {
-      id: crypto.randomUUID(),
-      url: newUrl,
-      title: isLoadableUrl ? undefined : "New Tab",
-      isActive: !opts.background,
-      faviconUrl: isLoadableUrl ? guessFaviconUrl(newUrl) : null,
-      isLoading: isLoadableUrl,
-      history: [newUrl],
-      historyIndex: 0,
-    };
-    const openerId = opts.openerId;
-    if (openerId) openerByTabRef.current.set(newTab.id, openerId);
-    markTabEntering(newTab.id);
-
-    setTabs((currentTabs) => {
-      const base = opts.background ? currentTabs : currentTabs.map((tab) => ({ ...tab, isActive: false }));
-      const openerIndex = openerId ? base.findIndex((t) => t.id === openerId) : -1;
-      if (openerIndex === -1) return [...base, newTab];
-      let insertAt = openerIndex + 1;
-      while (insertAt < base.length && openerByTabRef.current.get(base[insertAt].id) === openerId) insertAt++;
-      return [...base.slice(0, insertAt), newTab, ...base.slice(insertAt)];
-    });
+    const id = crypto.randomUUID();
+    window.api?.tabs.create({ id, url: newUrl, background: opts.background, openerId: opts.openerId });
 
     if (!opts.background) {
       if (isLoadableUrl) {
@@ -434,7 +266,7 @@ function App() {
         if (isNewTabUrl(newUrl)) window.requestAnimationFrame(() => focusAddressBar(true));
       }
     }
-    return newTab.id;
+    return id;
   }
 
   /** Activates an existing tab whose URL matches, or opens `url` in a new one. */
@@ -449,32 +281,18 @@ function App() {
   }
 
   // ---- Closing tabs -------------------------------------------------------
-  // Tabs animate out before removal; while that runs they're "closing" and
-  // ignored by every lookup, so a double click / double Ctrl+W can never take
-  // out a second tab by accident.
+  // Main drops a closed tab at once; the strip keeps a copy ("ghost") where it stood while
+  // it animates out. While that runs it's "closing" and ignored by every lookup, so a double
+  // click / double Ctrl+W can never take out a second tab by accident.
   const closingIdsRef = useRef<Set<string>>(new Set());
-  const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
+  const [closingGhosts, setClosingGhosts] = useState<{ tab: Tab; index: number }[]>([]);
+  const closingIds = new Set(closingGhosts.map((g) => g.tab.id));
   // Chrome keeps tab widths frozen while you close tabs with the mouse, so the
   // next tab's close button slides under the cursor; they relax on mouse-leave.
   const [frozenTabWidth, setFrozenTabWidth] = useState<number | null>(null);
 
-  function rememberClosedTab(tab: Tab, index: number) {
-    if (isNewTabUrl(tab.url)) return;
-    closedTabsRef.current = [{ tab: { ...tab, isActive: false, isLoading: false }, index }, ...closedTabsRef.current].slice(0, 25);
-  }
-
   function disposeTabRuntime(tabId: string) {
-    pinchScaleRef.current.delete(tabId);
-    openerByTabRef.current.delete(tabId);
-    const wcId = getWebContentsIdForTab(tabId);
-    if (wcId != null && devtools[tabId]?.open) window.api?.closeDevTools(wcId);
     setDevtools((prev) => {
-      if (!prev[tabId]) return prev;
-      const next = { ...prev };
-      delete next[tabId];
-      return next;
-    });
-    setTabRuntime((prev) => {
       if (!prev[tabId]) return prev;
       const next = { ...prev };
       delete next[tabId];
@@ -489,42 +307,30 @@ function App() {
     if (index === -1) return;
     const closing = live[index];
 
-    // Never leave an empty window: the last tab turns back into a New Tab,
-    // and closing a lone New Tab does nothing.
+    // Never leave an empty window: the last tab turns back into a New Tab (main does
+    // that), and closing a lone New Tab does nothing.
     if (live.length === 1) {
       if (isNewTabUrl(closing.url)) return;
-      rememberClosedTab(closing, index);
       disposeTabRuntime(targetId);
-      const freshId = crypto.randomUUID();
-      setTabs((currentTabs) =>
-        currentTabs.map((t) =>
-          t.id === targetId
-            ? { id: freshId, url: NEW_TAB_URL, title: "New Tab", isActive: true, faviconUrl: null, isLoading: false, history: [NEW_TAB_URL], historyIndex: 0 }
-            : t
-        )
-      );
+      window.api?.tabs.close(targetId);
       setAddressBarValue("");
       window.requestAnimationFrame(() => focusAddressBar(true));
       return;
     }
 
     if (opts.viaMouse) setFrozenTabWidth((w) => w ?? tabWidth);
-    rememberClosedTab(closing, index);
     disposeTabRuntime(targetId);
 
     closingIdsRef.current.add(targetId);
-    setClosingIds(new Set(closingIdsRef.current));
+    setClosingGhosts((prev) => [...prev, { tab: { ...closing, isActive: false }, index: tabsRef.current.indexOf(closing) }]);
 
-    if (closing.isActive) {
-      const next = live[index + 1] ?? live[index - 1];
-      setTabs((currentTabs) => currentTabs.map((t) => ({ ...t, isActive: t.id === next.id })));
-      focusTabContent(next.id);
-    }
+    // Main activates the same neighbour (right, else left).
+    if (closing.isActive) focusTabContent((live[index + 1] ?? live[index - 1]).id);
+    window.api?.tabs.close(targetId);
 
     window.setTimeout(() => {
       closingIdsRef.current.delete(targetId);
-      setClosingIds(new Set(closingIdsRef.current));
-      setTabs((currentTabs) => currentTabs.filter((t) => t.id !== targetId));
+      setClosingGhosts((prev) => prev.filter((g) => g.tab.id !== targetId));
     }, TAB_CLOSE_ANIMATION_MS);
   }
 
@@ -533,30 +339,14 @@ function App() {
     const keepIndex = live.findIndex((t) => t.id === keepId);
     const doomed = live.filter((t, i) => t.id !== keepId && (!onlyToRight || i > keepIndex));
     if (doomed.length === 0) return;
-    // Remember in reverse so Ctrl+Shift+T restores them left-to-right.
-    [...doomed].reverse().forEach((t) => {
-      rememberClosedTab(t, live.indexOf(t));
-      disposeTabRuntime(t.id);
-    });
-    const doomedIds = new Set(doomed.map((t) => t.id));
-    setTabs((currentTabs) =>
-      currentTabs.filter((t) => !doomedIds.has(t.id)).map((t) => ({ ...t, isActive: t.id === keepId }))
-    );
+    doomed.forEach((t) => disposeTabRuntime(t.id));
+    window.api?.tabs.closeOthers(keepId, onlyToRight);
     focusTabContent(keepId);
   }
 
   function reopenClosedTab() {
-    const [lastClosed, ...rest] = closedTabsRef.current;
-    if (!lastClosed) return;
-    closedTabsRef.current = rest;
-    const restored = { ...lastClosed.tab, isActive: true };
-    markTabEntering(restored.id);
-    setTabs((currentTabs) => {
-      const base = currentTabs.filter((t) => t.id !== restored.id).map((t) => ({ ...t, isActive: false }));
-      const at = Math.min(lastClosed.index, base.length);
-      return [...base.slice(0, at), restored, ...base.slice(at)];
-    });
-    focusTabContent(restored.id);
+    const restoredId = window.api?.tabs.reopenClosed();
+    if (restoredId) focusTabContent(restoredId);
   }
 
   function recordHistoryVisit(url: string) {
@@ -567,116 +357,37 @@ function App() {
     });
   }
 
-  const [tabs, setTabs] = useState<Tab[]>(() => loadPersistedTabs());
+  // Main's tab state (src/tabManager.ts); the first copy is fetched synchronously so the
+  // first render already has the tabs.
+  const [tabsState, setTabsState] = useState<TabsState>(() => window.api?.tabs.init(readLegacyTabs()) ?? EMPTY_TABS_STATE);
+  const tabs = tabsState.tabs;
 
-  // Keep a ref to always have the current tabs. A layout effect, so it's
-  // already current in rAF / event callbacks that run before the next paint.
+  // Keep a ref to always have the current tabs. Updated as soon as main's state arrives (and
+  // again in a layout effect), so it's current in rAF / event callbacks before the next paint.
   const tabsRef = useRef(tabs);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
   }, [tabs]);
 
   useEffect(() => {
-    // Debounced: title/favicon/loading updates can fire many times a second
-    // while a page loads, and JSON.stringify-ing the whole tab (+ history) set
-    // on every single one was a needless main-thread cost.
-    const timeoutId = window.setTimeout(() => {
-      try {
-        tabStateStorage().setItem(TAB_STATE_STORAGE_KEY, JSON.stringify(tabs));
-      } catch {
-        // Ignore storage failures and keep the browser usable.
-      }
-    }, 400);
-    return () => window.clearTimeout(timeoutId);
-  }, [tabs]);
-
-  // Expose tabs to the main process via executeJavaScript
-  useEffect(() => {
-    (window as any).__tabs = tabs.map(t => ({ id: t.id, url: t.url, title: t.title, isActive: t.isActive }));
-  }, [tabs]);
-
-  const webviewRefs = useRef<Map<string, HTMLWebViewElement>>(new Map());
-  // Tabs whose current history entry was just navigated to (typed URL, back, forward).
-  // The first did-navigate that follows is the destination itself, possibly after
-  // redirects, so it must replace that entry rather than push a new one.
-  const pendingNavRef = useRef<Set<string>>(new Set());
-  // URL each webview was last told to load or itself reported. The <webview src>
-  // is frozen at mount; later changes to tab.url are applied with loadURL only when
-  // they differ from this. Feeding the page's own URL changes back through src made
-  // the webview load the page a second time, which could land after a back press.
-  const webviewKnownUrlRef = useRef<Map<string, string>>(new Map());
-  const webviewInitialSrcRef = useRef<Map<string, string>>(new Map());
-  const webviewContainerRef = useRef<HTMLDivElement>(null);
-  //maps tab id to webview element inside .current
-
-  // Per-tab CSS scale + pan offset applied by pinch-to-zoom (see onPinchZoom effect below).
-  const pinchScaleRef = useRef<Map<string, PinchView>>(new Map());
-
-  // ---- Per-tab runtime state (zoom, audio, load errors) --------------------
-  const [tabRuntime, setTabRuntime] = useState<Record<string, TabRuntime>>({});
-
-  function patchRuntime(tabId: string, patch: Partial<TabRuntime>) {
-    setTabRuntime((prev) => ({ ...prev, [tabId]: { ...prev[tabId], ...patch } }));
-  }
+    const cleanup = window.api?.tabs.onState((next) => {
+      const known = new Set(tabsRef.current.map((t) => t.id));
+      tabsRef.current = next.tabs;
+      agentTabsRef.current = next.agentTabs;
+      // New tabs slide in, wherever they came from (the UI, a page, an agent).
+      next.tabs.forEach((t) => { if (!known.has(t.id)) markTabEntering(t.id); });
+      setTabsState(next);
+    });
+    return () => cleanup?.();
+  }, []);
 
   function getWebContentsIdForTab(tabId: string): number | null {
-    const el = webviewRefs.current.get(tabId) as any;
-    if (!el) return null;
-    try {
-      return el.getWebContentsId();
-    } catch {
-      return null; // not attached yet
-    }
-  }
-
-  function findTabByWebContentsId(wcId: number) {
-    return tabsRef.current.find((t) => getWebContentsIdForTab(t.id) === wcId);
-  }
-
-  function syncZoomFromPage(tabId: string) {
-    const el = webviewRefs.current.get(tabId) as any;
-    if (!el) return;
-    let factor: number;
-    try {
-      factor = el.getZoomFactor();
-    } catch {
-      return;
-    }
-    setTabRuntime((prev) => (prev[tabId]?.zoom === factor ? prev : { ...prev, [tabId]: { ...prev[tabId], zoom: factor } }));
+    return tabsRef.current.find((t) => t.id === tabId)?.webContentsId ?? null;
   }
 
   function toggleTabMuted(tabId: string) {
-    const el = webviewRefs.current.get(tabId) as any;
-    if (!el) return;
-    try {
-      const muted = !el.isAudioMuted();
-      el.setAudioMuted(muted);
-      patchRuntime(tabId, { muted });
-    } catch {
-      // guest not attached
-    }
+    window.api?.tabs.toggleMuted(tabId);
   }
-
-  useEffect(() => {
-    const cleanup = window.api?.onAudioState(({ webContentsId, audible }) => {
-      const tab = findTabByWebContentsId(webContentsId);
-      if (tab) patchRuntime(tab.id, { audible });
-    });
-    return () => cleanup?.();
-  }, []);
-
-  useEffect(() => {
-    const cleanup = window.api?.onNavCommit(({ webContentsId, url, replaced }) => {
-      const tab = findTabByWebContentsId(webContentsId);
-      if (!tab) return;
-      // A commit right after a typed URL / back / forward is that destination
-      // (post-redirect); one that replaced Chromium's entry (location.replace,
-      // replaceState, client redirect) must not add a history entry either.
-      const fromPending = pendingNavRef.current.delete(tab.id);
-      updateTabUrl(tab.id, url, fromPending || replaced, true);
-    });
-    return () => cleanup?.();
-  }, []);
 
   // ---- Docked DevTools -----------------------------------------------------
   const [devtools, setDevtools] = useState<Record<string, DevToolsRequest>>({});
@@ -698,8 +409,7 @@ function App() {
   }
 
   function closeDevToolsForTab(tabId: string) {
-    const wcId = getWebContentsIdForTab(tabId);
-    if (wcId != null) window.api?.closeDevTools(wcId);
+    window.api?.tabs.closeDevTools(tabId);
     setDevtools((prev) => (prev[tabId]?.open ? { ...prev, [tabId]: { ...prev[tabId], open: false, inspectAt: undefined } } : prev));
     focusTabContent(tabId);
   }
@@ -709,17 +419,8 @@ function App() {
     else openDevToolsForTab(tabId);
   }
 
-  useEffect(() => {
-    const cleanup = window.api?.onDevToolsClosed((targetId) => {
-      const tab = findTabByWebContentsId(targetId);
-      if (!tab) return;
-      setDevtools((prev) => (prev[tab.id]?.open ? { ...prev, [tab.id]: { ...prev[tab.id], open: false } } : prev));
-    });
-    return () => cleanup?.();
-  }, []);
-
-  // A tab that leaves the web (e.g. to History) drops its <webview>, and with
-  // it the inspected page, so its DevTools host has to go too.
+  // A tab that leaves the web (e.g. to History) drops its page view, and with
+  // it the inspected page, so its DevTools host goes too (main closes it).
   useEffect(() => {
     setDevtools((prev) => {
       const stale = Object.keys(prev).filter((id) => {
@@ -770,14 +471,14 @@ function App() {
     const live = tabsRef.current.filter((t) => !closingIdsRef.current.has(t.id));
     const index = live.findIndex((t) => t.id === tab.id);
     const hasPage = !isInternalUrl(tab.url);
-    const muted = Boolean(tabRuntime[tab.id]?.muted);
+    const muted = tab.muted;
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
         { label: "New tab to the right", icon: "add", onSelect: () => addTab(NEW_TAB_URL, { openerId: tab.id }) },
         SEPARATOR,
-        { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", disabled: !hasPage, onSelect: () => (webviewRefs.current.get(tab.id) as any)?.reload() },
+        { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", disabled: !hasPage, onSelect: () => window.api?.tabs.reload(tab.id) },
         { label: "Duplicate", icon: "tab_duplicate", onSelect: () => addTab(tab.url, { openerId: tab.id }) },
         { label: muted ? "Unmute tab" : "Mute tab", icon: muted ? "volume_up" : "volume_off", disabled: !hasPage, onSelect: () => toggleTabMuted(tab.id) },
         SEPARATOR,
@@ -785,18 +486,17 @@ function App() {
         { label: "Close other tabs", disabled: live.length <= 1, onSelect: () => closeOtherTabs(tab.id) },
         { label: "Close tabs to the right", disabled: index === live.length - 1, onSelect: () => closeOtherTabs(tab.id, true) },
         SEPARATOR,
-        { label: "Reopen closed tab", icon: "undo", shortcut: "Ctrl+Shift+T", disabled: closedTabsRef.current.length === 0, onSelect: reopenClosedTab },
+        { label: "Reopen closed tab", icon: "undo", shortcut: "Ctrl+Shift+T", disabled: tabsState.closedCount === 0, onSelect: reopenClosedTab },
       ],
     });
   }
 
-  function openPageContextMenu(tabId: string, el: any, params: any) {
-    // Electron reports webview context-menu coordinates in the embedder's
-    // (window) space — which is also what inspectElement / copyImageAt expect
-    // for a guest, so they're passed straight through like Chrome does.
-    const x: number = params.x;
-    const y: number = params.y;
+  function openPageContextMenu(tabId: string, params: PageContextMenuParams) {
+    // x/y are page coordinates (what inspectElement / copyImageAt expect); the menu
+    // itself goes where the page view sits in the window.
+    const { x, y } = params;
     const tab = tabsRef.current.find((t) => t.id === tabId);
+    const page = (command: string, arg?: unknown) => () => window.api?.tabs.pageCommand(tabId, command, arg);
     const copy = (text: string) => window.api?.writeClipboardText(text);
     const items: MenuItem[] = [];
 
@@ -819,8 +519,8 @@ function App() {
     if (isImage) {
       items.push(
         { label: "Open image in new tab", icon: "image", onSelect: () => addTab(srcURL, { background: true, openerId: tabId }) },
-        { label: "Save image as…", icon: "download", onSelect: () => el.downloadURL(srcURL) },
-        { label: "Copy image", icon: "content_copy", onSelect: () => el.copyImageAt(x, y) },
+        { label: "Save image as…", icon: "download", onSelect: page("downloadURL", srcURL) },
+        { label: "Copy image", icon: "content_copy", onSelect: page("copyImageAt", { x, y }) },
         { label: "Copy image address", icon: "link", onSelect: () => copy(srcURL) },
         SEPARATOR
       );
@@ -828,23 +528,23 @@ function App() {
 
     if (params.isEditable) {
       const suggestions: string[] = (params.dictionarySuggestions ?? []).slice(0, 4);
-      suggestions.forEach((word) => items.push({ label: word, icon: "spellcheck", onSelect: () => el.replaceMisspelling(word) }));
+      suggestions.forEach((word) => items.push({ label: word, icon: "spellcheck", onSelect: page("replaceMisspelling", word) }));
       if (suggestions.length) items.push(SEPARATOR);
-      const flags = params.editFlags ?? {};
+      const flags: Partial<PageContextMenuParams["editFlags"]> = params.editFlags ?? {};
       items.push(
-        { label: "Undo", icon: "undo", shortcut: "Ctrl+Z", disabled: !flags.canUndo, onSelect: () => el.undo() },
-        { label: "Redo", icon: "redo", shortcut: "Ctrl+Y", disabled: !flags.canRedo, onSelect: () => el.redo() },
+        { label: "Undo", icon: "undo", shortcut: "Ctrl+Z", disabled: !flags.canUndo, onSelect: page("undo") },
+        { label: "Redo", icon: "redo", shortcut: "Ctrl+Y", disabled: !flags.canRedo, onSelect: page("redo") },
         SEPARATOR,
-        { label: "Cut", icon: "content_cut", shortcut: "Ctrl+X", disabled: !flags.canCut, onSelect: () => el.cut() },
-        { label: "Copy", icon: "content_copy", shortcut: "Ctrl+C", disabled: !flags.canCopy, onSelect: () => el.copy() },
-        { label: "Paste", icon: "content_paste", shortcut: "Ctrl+V", disabled: !flags.canPaste, onSelect: () => el.paste() },
-        { label: "Select all", icon: "select_all", shortcut: "Ctrl+A", disabled: !flags.canSelectAll, onSelect: () => el.selectAll() },
+        { label: "Cut", icon: "content_cut", shortcut: "Ctrl+X", disabled: !flags.canCut, onSelect: page("cut") },
+        { label: "Copy", icon: "content_copy", shortcut: "Ctrl+C", disabled: !flags.canCopy, onSelect: page("copy") },
+        { label: "Paste", icon: "content_paste", shortcut: "Ctrl+V", disabled: !flags.canPaste, onSelect: page("paste") },
+        { label: "Select all", icon: "select_all", shortcut: "Ctrl+A", disabled: !flags.canSelectAll, onSelect: page("selectAll") },
         SEPARATOR
       );
     } else if (selection) {
       const preview = selection.length > 28 ? `${selection.slice(0, 28)}…` : selection;
       items.push(
-        { label: "Copy", icon: "content_copy", shortcut: "Ctrl+C", onSelect: () => el.copy() },
+        { label: "Copy", icon: "content_copy", shortcut: "Ctrl+C", onSelect: page("copy") },
         { label: `Search ${searchEngineName()} for “${preview}”`, icon: "search", onSelect: () => addTab(webSearchUrl(selection), { openerId: tabId }) },
         SEPARATOR
       );
@@ -854,9 +554,9 @@ function App() {
       items.push(
         { label: "Back", icon: "arrow_back", shortcut: "Alt+Left", disabled: !tab || tab.historyIndex <= 0, onSelect: goBack },
         { label: "Forward", icon: "arrow_forward", shortcut: "Alt+Right", disabled: !tab || tab.historyIndex >= tab.history.length - 1, onSelect: goForward },
-        { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", onSelect: () => el.reload() },
+        { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", onSelect: () => window.api?.tabs.reload(tabId) },
         SEPARATOR,
-        { label: "Print…", icon: "print", onSelect: () => el.print() },
+        { label: "Print…", icon: "print", onSelect: page("print") },
         SEPARATOR
       );
     }
@@ -866,152 +566,68 @@ function App() {
       { label: showMouseCoords ? "Hide mouse coordinates" : "Show mouse coordinates", icon: "my_location", onSelect: () => setShowMouseCoords((v) => !v) }
     );
 
-    setContextMenu({ x, y, items });
+    setContextMenu({ x: x + params.viewX, y: y + params.viewY, items });
   }
 
-  // ---- Webview events --------------------------------------------------------
+  // ---- Page events (main's tabs:event) ---------------------------------------
   const [hoverUrl, setHoverUrl] = useState("");
 
-  // The listener effect below only re-binds when tabs come and go, so it calls
-  // through this ref to always reach the latest handlers and state.
-  const pageEventsRef = useRef<{
-    contextMenu: (tabId: string, el: any, params: any) => void;
-    hoverUrl: (tabId: string, url: string) => void;
-    syncZoom: (tabId: string) => void;
-  } | null>(null);
+  // The listener below is bound once, so it calls through this ref to reach the latest
+  // handlers and state.
+  const pageEventRef = useRef<(event: TabEvent) => void>(() => {});
   useLayoutEffect(() => {
-    pageEventsRef.current = {
-      contextMenu: openPageContextMenu,
-      hoverUrl: (tabId, url) => {
-        if (tabsRef.current.find((t) => t.isActive)?.id === tabId) setHoverUrl(url || "");
-      },
-      syncZoom: syncZoomFromPage,
+    pageEventRef.current = (event) => {
+      const isActive = tabsRef.current.find((t) => t.isActive)?.id === event.tabId;
+      switch (event.type) {
+        case "visit":
+          recordHistoryVisit(event.url);
+          break;
+        case "title":
+          setHistory((prev) => {
+            if (prev.length === 0 || prev[0].url !== event.url || prev[0].title === event.title) return prev;
+            return [{ ...prev[0], title: event.title }, ...prev.slice(1)];
+          });
+          break;
+        case "context-menu":
+          openPageContextMenu(event.tabId, event.params);
+          break;
+        case "hover-url":
+          if (isActive) setHoverUrl(event.url || "");
+          break;
+        case "found":
+          if (isActive) setFindMatches({ activeMatch: event.activeMatch, matches: event.matches });
+          break;
+        case "zoom-bubble":
+          showZoomBubble();
+          break;
+        case "devtools-closed":
+          setDevtools((prev) => (prev[event.tabId]?.open ? { ...prev, [event.tabId]: { ...prev[event.tabId], open: false } } : prev));
+          break;
+        case "mouse":
+          setMousePos({ x: Math.round(event.x), y: Math.round(event.y) });
+          break;
+      }
     };
   });
 
-  // Keyed by tab identity plus whether each tab currently has a <webview>
-  // (not the full tab objects), so listeners re-bind only when tabs are
-  // added/removed or a tab moves between an internal page and the web — not
-  // on every title, favicon, or loading-state update.
-  const tabIdsKey = tabs.map((t) => `${t.id}:${isInternalUrl(t.url) ? "i" : "w"}`).join(",");
-
   useEffect(() => {
-    const currentRefs = webviewRefs.current;
-    const bindings: { el: HTMLElement; event: string; handler: (e: any) => void }[] = [];
-
-    tabsRef.current.forEach((tab) => {
-      const el = currentRefs.get(tab.id) as any;
-      if (!el) return;
-
-      const on = (event: string, handler: (e: any) => void) => {
-        el.addEventListener(event, handler);
-        bindings.push({ el, event, handler });
-      };
-      const patchTab = (patch: Partial<Tab>) =>
-        setTabs((currentTabs) => currentTabs.map((t) => (t.id === tab.id ? { ...t, ...patch } : t)));
-
-      on("did-start-loading", () => {
-        patchTab({ isLoading: true });
-        patchRuntime(tab.id, { error: undefined });
-      });
-
-      // did-finish-load never fires for failed or stopped loads; this always does.
-      on("did-stop-loading", () => {
-        pendingNavRef.current.delete(tab.id);
-        patchTab({ isLoading: false });
-      });
-
-      // History bookkeeping for did-navigate / did-navigate-in-page lives in the
-      // browser:nav-commit listener, which also knows if an entry was replaced.
-      on("did-navigate", (e) => {
-        // Drop the placeholder title so the hostname fallback shows until the real one arrives
-        setTabs((currentTabs) =>
-          currentTabs.map((t) =>
-            t.id === tab.id && t.title === "New Tab" && !isNewTabUrl(e.url)
-              ? { ...t, title: undefined }
-              : t
-          )
-        );
-        recordHistoryVisit(e.url);
-        pageEventsRef.current?.syncZoom(tab.id);
-      });
-
-      on("did-finish-load", () => {
-        // page-title-updated can be missed (fired before listeners attached,
-        // or the title never changed), leaving a stale "New Tab" — resync here.
-        let liveTitle = "";
-        try { liveTitle = el.getTitle?.() || ""; } catch {}
-        setTabs((currentTabs) =>
-          currentTabs.map((t) =>
-            t.id === tab.id
-              ? { ...t, isLoading: false, ...(liveTitle ? { title: liveTitle } : {}) }
-              : t
-          )
-        );
-      });
-
-      on("did-fail-load", (e) => {
-        // -3 is ERR_ABORTED: a stopped load or one superseded by another navigation.
-        if (!e.isMainFrame || e.errorCode === -3) return;
-        patchRuntime(tab.id, {
-          error: { kind: "load", code: e.errorCode, description: e.errorDescription, url: e.validatedURL },
-        });
-        patchTab({ isLoading: false });
-      });
-
-      on("render-process-gone", () => {
-        patchRuntime(tab.id, { error: { kind: "crash" }, audible: false });
-        patchTab({ isLoading: false });
-      });
-
-      on("page-title-updated", (e) => {
-        setTabs((currentTabs) =>
-          currentTabs.map((t) =>
-            t.id === tab.id ? { ...t, title: e.title || "Untitled" } : t
-          )
-        );
-        if (e.title) {
-          setHistory((prev) => {
-            if (prev.length === 0 || prev[0].url !== tab.url || prev[0].title === e.title) return prev;
-            return [{ ...prev[0], title: e.title }, ...prev.slice(1)];
-          });
-        }
-      });
-
-      on("page-favicon-updated", (e) => {
-        const favicons: string[] = Array.isArray(e?.favicons) ? e.favicons : [];
-        if (favicons.length === 0) return;
-        patchTab({ faviconUrl: favicons[0] });
-      });
-
-      on("context-menu", (e) => pageEventsRef.current?.contextMenu(tab.id, el, e.params));
-      on("update-target-url", (e) => pageEventsRef.current?.hoverUrl(tab.id, e.url));
-      on("dom-ready", () => pageEventsRef.current?.syncZoom(tab.id));
-    });
-
-    return () => {
-      bindings.forEach(({ el, event, handler }) => el.removeEventListener(event, handler));
-    };
-  }, [tabIdsKey]);
-
+    const cleanup = window.api?.tabs.onEvent((event) => pageEventRef.current(event));
+    return () => cleanup?.();
+  }, []);
 
   const [showMouseCoords, setShowMouseCoords] = useState(false);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
 
   useEffect(() => {
     if (!showMouseCoords) return;
-    const handleMouseMove = (e: MouseEvent) => {
-      // Report coordinates relative to the active webview, not the full window.
-      const wv = document.querySelector('webview[style*="display: flex"]');
-      if (wv) {
-        const rect = wv.getBoundingClientRect();
-        setMousePos({ x: Math.round(e.clientX - rect.left), y: Math.round(e.clientY - rect.top) });
-      } else {
-        setMousePos({ x: Math.round(e.clientX), y: Math.round(e.clientY) });
-      }
-    };
+    // Over the page, main reports page coordinates (tabs:event "mouse"); over the UI, window ones.
+    window.api?.tabs.trackMouse(true);
+    const handleMouseMove = (e: MouseEvent) => setMousePos({ x: Math.round(e.clientX), y: Math.round(e.clientY) });
     window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
+    return () => {
+      window.api?.tabs.trackMouse(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+    };
   }, [showMouseCoords]);
   // A 'mode' message marks where the conversation switched between chat and the agent; its text is the side it switched to.
   // A 'view' message marks how the agent sees the page from there on: 'dom', 'visual', or a one-off 'screenshot'.
@@ -1180,7 +796,6 @@ function App() {
   const imageAttachment = useImageAttachment();
   const [newTabRoutingError, setNewTabRoutingError] = useState<string | null>(null);
   const [newTabLeaving, setNewTabLeaving] = useState(false);
-  const closedTabsRef = useRef<{ tab: Tab; index: number }[]>([]);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findMatches, setFindMatches] = useState<{ activeMatch: number; matches: number } | null>(null);
@@ -1257,7 +872,7 @@ function App() {
 
   /** Brings up the tab a conversation's agent works in (for a takeover). */
   function showAgentTab(sessionId: string) {
-    const tabId = agentTabBySessionRef.current.get(sessionId);
+    const tabId = agentTabsRef.current[sessionId];
     if (tabId && tabsRef.current.some(t => t.id === tabId) && !closingIdsRef.current.has(tabId)) activateTab(tabId);
   }
 
@@ -1289,116 +904,10 @@ function App() {
     ? Math.ceil((currentStepDelay.waitUntil - stepDelayNow) / 1000)
     : 0;
 
-  // Which tab each conversation's agent works in. A follow-up in the same conversation
-  // continues in the same tab. Kept in a ref (main reads it through __agentTabs) and
-  // mirrored in state so tabs re-render when an agent moves to another tab.
-  const agentTabBySessionRef = useRef<Map<string, string>>(new Map());
-  const [agentTabBySession, setAgentTabBySession] = useState<Record<string, string>>({});
-  // Tabs an agent just opened, which may not have rendered yet: "not ready", not "closed".
-  const pendingAgentTabsRef = useRef<Set<string>>(new Set());
-
-  function setAgentTab(sessionId: string, tabId: string) {
-    agentTabBySessionRef.current.set(sessionId, tabId);
-    setAgentTabBySession(Object.fromEntries(agentTabBySessionRef.current));
-  }
-
-  /** Tabs that other conversations' running agents are working in. */
-  function tabsBusyWithOtherAgents(sessionId: string): Set<string> {
-    const busy = new Set<string>();
-    for (const [sid, tabId] of agentTabBySessionRef.current) {
-      if (sid !== sessionId && runningAgentsRef.current[sid]) busy.add(tabId);
-    }
-    return busy;
-  }
-
-  /**
-   * Picks the tab a conversation's agent works in: the tab it used before, else the
-   * tab you're on (a web page or New Tab, not in use by another agent), else a new tab.
-   */
-  function claimAgentTab(sessionId: string): string {
-    const isLive = (id: string | undefined): id is string =>
-      !!id && tabsRef.current.some(t => t.id === id) && !closingIdsRef.current.has(id);
-    const busy = tabsBusyWithOtherAgents(sessionId);
-    const previous = agentTabBySessionRef.current.get(sessionId);
-    if (isLive(previous) && !busy.has(previous)) return previous;
-    const active = tabsRef.current.find(t => t.isActive && !closingIdsRef.current.has(t.id));
-    const usable = active && !busy.has(active.id) && (isNewTabUrl(active.url) || !isInternalUrl(active.url));
-    const tabId = usable ? active.id : addTab(NEW_TAB_URL);
-    if (!usable) pendingAgentTabsRef.current.add(tabId);
-    setAgentTab(sessionId, tabId);
-    return tabId;
-  }
-
-  /** What main's agent for `sessionId` sees of its tab (see AgentTabSurface in agent.ts). */
-  function agentTabSurface(sessionId: string) {
-    const tabId = agentTabBySessionRef.current.get(sessionId) ?? claimAgentTab(sessionId);
-    const tab = tabsRef.current.find(t => t.id === tabId);
-    if (!tab) return pendingAgentTabsRef.current.has(tabId) ? null : { mode: 'closed' };
-    pendingAgentTabsRef.current.delete(tabId);
-    if (closingIdsRef.current.has(tab.id)) return { mode: 'closed' };
-    if (isNewTabUrl(tab.url) && tab.isActive) {
-      const shell = document.querySelector(`.new-tab-shell[data-tab-id="${tab.id}"]`);
-      if (shell) {
-        const r = shell.getBoundingClientRect();
-        return { mode: 'renderer', x: r.left, y: r.top, w: r.width, h: r.height };
-      }
-    }
-    if (isInternalUrl(tab.url)) return { mode: 'internal', url: tab.url };
-    const el = webviewRefs.current.get(tab.id);
-    if (!el) return null; // not mounted yet
-    const r = el.getBoundingClientRect();
-    return {
-      mode: 'webview',
-      wcId: getWebContentsIdForTab(tab.id),
-      x: r.left, y: r.top, w: r.width, h: r.height,
-      // On screen: the agent can use real input. Otherwise it works in the background.
-      visible: tab.isActive && document.visibilityState === 'visible',
-    };
-  }
-
-  // The API main uses to drive each agent's tab (callAgentTabs in main.ts). Reassigned
-  // every render so it always uses current state.
-  useEffect(() => {
-    const normalize = (u: string) => u.replace(/\/$/, "");
-    (window as any).__agentTabs = {
-      surface: agentTabSurface,
-      openTab: (sessionId: string, url: string) => {
-        const current = agentTabBySessionRef.current.get(sessionId);
-        // Follow along on screen only if you're looking at this agent's tab.
-        const foreground = !!tabsRef.current.find(t => t.id === current)?.isActive;
-        const tabId = addTab(url, { background: !foreground, openerId: current });
-        pendingAgentTabsRef.current.add(tabId);
-        setAgentTab(sessionId, tabId);
-        return tabId;
-      },
-      navigate: (sessionId: string, url: string) => {
-        const tabId = agentTabBySessionRef.current.get(sessionId) ?? claimAgentTab(sessionId);
-        if (url === 'back') goBackInTab(tabId);
-        else navigateTabToUrl(tabId, url);
-      },
-      switchToTab: (sessionId: string, url: string) => {
-        const busy = tabsBusyWithOtherAgents(sessionId);
-        const target = tabsRef.current.find(t => !closingIdsRef.current.has(t.id) && !busy.has(t.id) && normalize(t.url) === normalize(url));
-        if (!target) return false;
-        const current = agentTabBySessionRef.current.get(sessionId);
-        const foreground = !!tabsRef.current.find(t => t.id === current)?.isActive;
-        setAgentTab(sessionId, target.id);
-        if (foreground && !target.isActive) activateTab(target.id);
-        return true;
-      },
-      listTabs: (sessionId: string) => {
-        const own = agentTabBySessionRef.current.get(sessionId);
-        return tabsRef.current
-          .filter(t => !closingIdsRef.current.has(t.id))
-          .map(t => ({ id: t.id, url: t.url, title: t.title, isActive: t.isActive, isAgentTab: t.id === own }));
-      },
-    };
-  });
-
-  /** Tabs some running agent is working in (they stay rendered while hidden, see the <webview> style). */
-  const agentWorkingTabIds = new Set(
-    Object.keys(runningAgents).map(sessionId => agentTabBySession[sessionId]).filter((id): id is string => !!id)
-  );
+  // Which tab each conversation's agent works in (sessionId -> tabId). Main picks and tracks
+  // it (TabManager.claimAgentTab) and serves the agent's tab bridge itself; this is its copy.
+  const agentTabsRef = useRef<Record<string, string>>(tabsState.agentTabs);
+  const agentTabBySession = tabsState.agentTabs;
 
   /** Applies `update` to a conversation's messages: live if it's the open one, else in its saved session. */
   function updateSessionMessages(sessionId: string, update: (messages: ChatMessage[]) => ChatMessage[]) {
@@ -1583,7 +1092,6 @@ function App() {
    */
   function launchAgent(text: string, history: ChatMessage[]) {
     const sessionId = currentSessionIdRef.current;
-    claimAgentTab(sessionId);
     setAgentRunState(sessionId, { paused: false });
     const agentHistory = history.filter((m): m is AgentHistoryMessage => m.role !== 'mode' && m.role !== 'view');
     window.api?.runAgentInstruction({ sessionId, text, history: agentHistory, notes: agentNotes });
@@ -1707,7 +1215,7 @@ function App() {
   useEffect(() => {
     const cleanup = window.api?.onAgentCursorFlash((_event: any, sessionId: string, pos: { x: number; y: number }) => {
       // Only meaningful over the tab you're looking at.
-      const tabId = agentTabBySessionRef.current.get(sessionId);
+      const tabId = agentTabsRef.current[sessionId];
       if (tabsRef.current.find(t => t.id === tabId)?.isActive) setAgentCursor({ x: pos.x, y: pos.y });
     });
     return () => cleanup?.();
@@ -1867,29 +1375,15 @@ function App() {
     }
   }, []);
 
-  function getActiveWebview(): any {
-    const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    if (!activeTab) return null;
-    return webviewRefs.current.get(activeTab.id) ?? null;
-  }
-
   function handleReloadActiveTab(ignoreCache = false) {
     const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    const activeWebview = getActiveWebview();
-    if (!activeTab || !activeWebview) return;
-    // A failed load never committed, so reload() would re-run the previous page.
-    const error = tabRuntime[activeTab.id]?.error;
-    if (error?.kind === "load") {
-      patchRuntime(activeTab.id, { error: undefined });
-      activeWebview.loadURL(error.url);
-      return;
-    }
-    if (ignoreCache) activeWebview.reloadIgnoringCache();
-    else activeWebview.reload();
+    // Main reloads a failed load by loading its URL again (it never committed).
+    if (activeTab && !isInternalUrl(activeTab.url)) window.api?.tabs.reload(activeTab.id, ignoreCache);
   }
 
   function handleStopActiveTab() {
-    getActiveWebview()?.stop();
+    const activeTab = tabsRef.current.find((tab) => tab.isActive);
+    if (activeTab) window.api?.tabs.stop(activeTab.id);
   }
 
   // ---- Zoom ------------------------------------------------------------------
@@ -1910,99 +1404,13 @@ function App() {
     return () => window.clearTimeout(id);
   }, [zoomBubble]);
 
-  function applyPinchView(tabId: string, view: PinchView) {
-    const el = webviewRefs.current.get(tabId) as any;
-    const wasZoomed = (pinchScaleRef.current.get(tabId)?.scale ?? 1) > 1;
-    pinchScaleRef.current.set(tabId, view);
-    if (el) {
-      el.style.transformOrigin = "0 0";
-      el.style.transform = view.scale === 1 ? "" : `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
-    }
-    patchRuntime(tabId, { pinch: view.scale });
-    const zoomed = view.scale > 1;
-    if (zoomed !== wasZoomed) {
-      const wcId = getWebContentsIdForTab(tabId);
-      if (wcId != null) window.api?.setPinchZoomed?.(wcId, zoomed);
-    }
-  }
-
-  function resetPinchScale(tabId: string) {
-    applyPinchView(tabId, PINCH_IDENTITY);
-  }
-
   function changeActiveZoom(direction: 1 | -1 | 0, opts: { pinned?: boolean } = {}) {
     const tab = tabsRef.current.find((t) => t.isActive);
     if (!tab || isInternalUrl(tab.url)) return;
-    const el = webviewRefs.current.get(tab.id) as any;
-    if (!el) return;
-    let current: number;
-    try {
-      current = el.getZoomFactor();
-    } catch {
-      return;
-    }
-    if (direction === 0) {
-      resetPinchScale(tab.id);
-      el.setZoomFactor(1);
-    } else {
-      el.setZoomFactor(nextZoomStep(current, direction));
-    }
-    // Chromium zoom is per-site, so other tabs on the same site may have changed too.
-    tabsRef.current.forEach((t) => syncZoomFromPage(t.id));
+    // Main steps the page's layout zoom (and Reset also undoes a pinch zoom).
+    window.api?.tabs.zoom(tab.id, direction);
     showZoomBubble(opts.pinned);
   }
-
-  useEffect(() => {
-    // `point` is the cursor in the guest's own untransformed coordinates. Zooming
-    // keeps that page point under the cursor, so you zoom into where you point.
-    const cleanup = window.api?.onPinchZoom((direction, point) => {
-      const activeTab = tabsRef.current.find((tab) => tab.isActive);
-      const el = activeTab ? (webviewRefs.current.get(activeTab.id) as HTMLElement | undefined) : undefined;
-      if (!el || !activeTab) return;
-
-      const width = el.offsetWidth;
-      const height = el.offsetHeight;
-      const view = pinchScaleRef.current.get(activeTab.id) ?? PINCH_IDENTITY;
-      const scale = Math.max(1, Math.min(4, view.scale * (direction === "in" ? 1.08 : 1 / 1.08)));
-      const qx = point?.x ?? width / 2;
-      const qy = point?.y ?? height / 2;
-      applyPinchView(
-        activeTab.id,
-        clampPinchView(
-          { scale, x: view.x + (view.scale - scale) * qx, y: view.y + (view.scale - scale) * qy },
-          width,
-          height,
-        ),
-      );
-      showZoomBubble();
-    });
-    return () => cleanup?.();
-  }, []);
-
-  useEffect(() => {
-    // While pinch-zoomed, the guest's own wheel scrolling is suppressed (in main)
-    // and the deltas arrive here: pan the zoomed view first, and once it hits an
-    // edge, scroll the page itself with whatever is left over.
-    const cleanup = window.api?.onPinchPan(({ webContentsId, dx, dy }) => {
-      const tab = findTabByWebContentsId(webContentsId);
-      const el = tab ? (webviewRefs.current.get(tab.id) as any) : undefined;
-      const view = tab ? pinchScaleRef.current.get(tab.id) : undefined;
-      if (!tab || !el || !view || view.scale <= 1) return;
-
-      // Chromium wheel deltas are positive when scrolling up/left, i.e. the
-      // direction the content should move on screen.
-      const wanted = { scale: view.scale, x: view.x + dx, y: view.y + dy };
-      const next = clampPinchView(wanted, el.offsetWidth, el.offsetHeight);
-      applyPinchView(tab.id, next);
-
-      const restX = wanted.x - next.x;
-      const restY = wanted.y - next.y;
-      if (Math.abs(restX) >= 0.5 || Math.abs(restY) >= 0.5) {
-        el.executeJavaScript(`window.scrollBy(${-restX / view.scale}, ${-restY / view.scale})`).catch(() => {});
-      }
-    });
-    return () => cleanup?.();
-  }, []);
 
   // ---- Window controls ---------------------------------------------------------
   const [isMaximized, setIsMaximized] = useState(false);
@@ -2191,7 +1599,7 @@ function App() {
       return;
     }
 
-    navigateActiveTabToUrl(url);
+    navigateActiveTabToUrl(url, true);
   }
 
   function handleAddressKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
@@ -2245,39 +1653,16 @@ function App() {
       }
     }
   }
-  function navigateActiveTabToUrl(url: string) {
+  function navigateActiveTabToUrl(url: string, focusPage = false) {
     const targetTabId = activeTabId ?? tabsRef.current.find(tab => tab.isActive)?.id;
     if (!targetTabId) return;
-    navigateTabToUrl(targetTabId, url);
+    navigateTabToUrl(targetTabId, url, focusPage);
   }
 
   /** Loads `url` in a tab (adding a history entry); the address bar follows only if it's the active tab. */
-  function navigateTabToUrl(targetTabId: string, url: string) {
-    const isNewTab = isNewTabUrl(url);
-    if (!isInternalUrl(url)) pendingNavRef.current.add(targetTabId);
-    if (tabsRef.current.find(tab => tab.id === targetTabId)?.isActive) setAddressBarValue(isNewTab ? "" : url);
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) =>
-        tab.id !== targetTabId
-          ? tab
-          : (() => {
-              const history = tab.history?.length ? tab.history : [tab.url];
-              const nextHistory = history.slice(0, Math.max(0, tab.historyIndex + 1));
-              if (nextHistory[nextHistory.length - 1] !== url) {
-                nextHistory.push(url);
-              }
-
-              return {
-                ...tab,
-                url,
-                isLoading: !isInternalUrl(url),
-                faviconUrl: isInternalUrl(url) ? null : guessFaviconUrl(url),
-                history: nextHistory,
-                historyIndex: nextHistory.length - 1,
-              };
-            })()
-      )
-    );
+  function navigateTabToUrl(targetTabId: string, url: string, focusPage = false) {
+    if (tabsRef.current.find(tab => tab.id === targetTabId)?.isActive) setAddressBarValue(isNewTabUrl(url) ? "" : url);
+    window.api?.tabs.navigate(targetTabId, url, focusPage);
   }
 
   // Lets the new tab page fade out before it is swapped for the destination.
@@ -2326,93 +1711,12 @@ function App() {
 
   function setTabTitle(tabId: string, title: string) {
     const nextTitle = title.trim();
-    if (!nextTitle) return;
-    setTabs((currentTabs) => {
-      const target = currentTabs.find((tab) => tab.id === tabId);
-      if (!target || target.title === nextTitle) {
-        return currentTabs;
-      }
-      return currentTabs.map((tab) =>
-        tab.id === tabId ? { ...tab, title: nextTitle } : tab
-      );
-    });
+    if (nextTitle) window.api?.tabs.setTitle(tabId, nextTitle);
   }
 
-  function webviewSrcFor(tab: Tab) {
-    const initial = webviewInitialSrcRef.current.get(tab.id);
-    if (initial !== undefined) return initial;
-    webviewInitialSrcRef.current.set(tab.id, tab.url);
-    return tab.url;
-  }
-
-  useEffect(() => {
-    tabs.forEach((tab) => {
-      if (isInternalUrl(tab.url)) {
-        // Its webview unmounts; a later remount must start from the new URL.
-        webviewInitialSrcRef.current.delete(tab.id);
-        webviewKnownUrlRef.current.delete(tab.id);
-        return;
-      }
-      const el = webviewRefs.current.get(tab.id) as any;
-      if (!el) return;
-      const known = webviewKnownUrlRef.current.get(tab.id);
-      webviewKnownUrlRef.current.set(tab.id, known ?? tab.url);
-      if (known === undefined || known === tab.url) return;
-      webviewKnownUrlRef.current.set(tab.id, tab.url);
-      try {
-        el.loadURL(tab.url).catch(() => {});
-      } catch {
-        // Not dom-ready yet; the src attribute works at any point.
-        el.setAttribute("src", tab.url);
-      }
-    });
-  }, [tabs]);
-
-  function updateTabUrl(tabId: string, newUrl: string, replaceCurrent = false, fromWebview = false) {
-    if (fromWebview) webviewKnownUrlRef.current.set(tabId, newUrl);
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) =>
-        tab.id !== tabId
-          ? tab
-          : (() => {
-              const history = tab.history?.length ? tab.history : [tab.url];
-              const currentIndex = Math.min(tab.historyIndex, history.length - 1);
-              const currentHistoryUrl = history[currentIndex];
-
-              if (currentHistoryUrl === newUrl) {
-                return {
-                  ...tab,
-                  url: newUrl,
-                  faviconUrl: currentHistoryUrl === tab.url ? tab.faviconUrl ?? null : null,
-                };
-              }
-
-              if (replaceCurrent) {
-                // Redirect: keep the entry count and forward history intact.
-                const replaced = history.slice();
-                replaced[currentIndex] = newUrl;
-                return {
-                  ...tab,
-                  url: newUrl,
-                  faviconUrl: isInternalUrl(newUrl) ? null : guessFaviconUrl(newUrl),
-                  history: replaced,
-                  historyIndex: currentIndex,
-                };
-              }
-
-              const nextHistory = history.slice(0, Math.max(0, tab.historyIndex + 1));
-              nextHistory.push(newUrl);
-
-              return {
-                ...tab,
-                url: newUrl,
-                faviconUrl: isInternalUrl(newUrl) ? null : guessFaviconUrl(newUrl),
-                history: nextHistory,
-                historyIndex: nextHistory.length - 1,
-              };
-            })()
-      )
-    );
+  /** An internal page moved to another URL of its own (e.g. a chat got its id): no reload. */
+  function updateTabUrl(tabId: string, newUrl: string) {
+    window.api?.tabs.commitUrl(tabId, newUrl);
     const activeTab = tabsRef.current.find(t => t.isActive);
     if (activeTab && activeTab.id === tabId) {
       if (!addressBarFocusedRef.current) {
@@ -2435,55 +1739,12 @@ function App() {
 
   function goBack() {
     const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    if (activeTab) goBackInTab(activeTab.id);
-  }
-
-  function goBackInTab(tabId: string) {
-    const activeTab = tabsRef.current.find((tab) => tab.id === tabId);
-    if (!activeTab || activeTab.historyIndex <= 0) return;
-
-    const targetIndex = activeTab.historyIndex - 1;
-    const targetUrl = activeTab.history[targetIndex];
-    if (isInternalUrl(targetUrl)) pendingNavRef.current.delete(activeTab.id);
-    else pendingNavRef.current.add(activeTab.id);
-
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) =>
-        tab.id === activeTab.id
-          ? {
-              ...tab,
-              url: targetUrl,
-              historyIndex: targetIndex,
-              isLoading: !isInternalUrl(targetUrl),
-              faviconUrl: isInternalUrl(targetUrl) ? null : guessFaviconUrl(targetUrl),
-            }
-          : tab
-      )
-    );
+    if (activeTab && activeTab.historyIndex > 0) window.api?.tabs.back(activeTab.id);
   }
 
   function goForward() {
     const activeTab = tabsRef.current.find((tab) => tab.isActive);
-    if (!activeTab || activeTab.historyIndex >= activeTab.history.length - 1) return;
-
-    const targetIndex = activeTab.historyIndex + 1;
-    const targetUrl = activeTab.history[targetIndex];
-    if (isInternalUrl(targetUrl)) pendingNavRef.current.delete(activeTab.id);
-    else pendingNavRef.current.add(activeTab.id);
-
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) =>
-        tab.id === activeTab.id
-          ? {
-              ...tab,
-              url: targetUrl,
-              historyIndex: targetIndex,
-              isLoading: !isInternalUrl(targetUrl),
-              faviconUrl: isInternalUrl(targetUrl) ? null : guessFaviconUrl(targetUrl),
-            }
-          : tab
-      )
-    );
+    if (activeTab && activeTab.historyIndex < activeTab.history.length - 1) window.api?.tabs.forward(activeTab.id);
   }
 
 
@@ -2504,28 +1765,8 @@ function App() {
     return () => cleanup?.();
   }, []);
 
-  // Handle new-tab requests from webview guests via main process.
-  // Ctrl/middle-click ("background-tab") open behind the current tab, next to
-  // the page that opened them — like Chrome.
-  useEffect(() => {
-    const cleanup = window.api?.onOpenUrlInNewTab((_event: any, url: string, info?: { disposition?: string; openerId?: number }) => {
-      if (!url) return;
-      const opener = info?.openerId != null ? findTabByWebContentsId(info.openerId) : undefined;
-      // A page a running agent is driving opened a new tab (target="_blank", window.open):
-      // the agent carries on in the new tab. It only comes to the front if you were
-      // watching the agent's tab, so an agent working in the background never steals focus.
-      const agentSession = opener && [...agentTabBySessionRef.current]
-        .find(([sid, tabId]) => tabId === opener.id && runningAgentsRef.current[sid])?.[0];
-      if (agentSession) {
-        const tabId = addTab(url, { background: info?.disposition === "background-tab" || !opener.isActive, openerId: opener.id });
-        pendingAgentTabsRef.current.add(tabId);
-        setAgentTab(agentSession, tabId);
-        return;
-      }
-      addTab(url, { background: info?.disposition === "background-tab", openerId: opener?.id });
-    });
-    return () => cleanup?.();
-  }, []);
+  // Tabs pages open (target=_blank, window.open, Ctrl/middle-click) are placed by main
+  // (TabManager.openFromPage), which also hands them to an agent driving the opener.
 
   useEffect(() => {
     if (IS_INCOGNITO) return;
@@ -2537,22 +1778,18 @@ function App() {
   }, [history]);
 
   function closeFindBar() {
-    const webview = getActiveWebview();
-    webview?.stopFindInPage?.('clearSelection');
+    const activeTab = tabsRef.current.find((t) => t.isActive);
+    if (activeTab) window.api?.tabs.stopFind(activeTab.id);
     setShowFindBar(false);
     setFindQuery("");
     setFindMatches(null);
   }
 
   function performFind(query: string, forward: boolean, findNext: boolean) {
-    const webview = getActiveWebview();
-    if (!webview) return;
-    if (!query) {
-      webview.stopFindInPage?.('clearSelection');
-      setFindMatches(null);
-      return;
-    }
-    webview.findInPage?.(query, { forward, findNext });
+    const activeTab = tabsRef.current.find((t) => t.isActive);
+    if (!activeTab || isInternalUrl(activeTab.url)) return;
+    if (!query) setFindMatches(null);
+    window.api?.tabs.find(activeTab.id, query, forward, findNext);
   }
 
   function openFindBar() {
@@ -2776,9 +2013,13 @@ function App() {
         drag.startX += (to - from) * slot;
         dx = ev.clientX - drag.startX;
         const position = new Map(order.map((id, i) => [id, i]));
-        setTabs((currentTabs) =>
-          [...currentTabs].sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity))
-        );
+        // Shown at once (the dragged tab's offset was just rebased on it); main's copy follows.
+        setTabsState((prev) => {
+          const sorted = [...prev.tabs].sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity));
+          tabsRef.current = sorted;
+          return { ...prev, tabs: sorted };
+        });
+        window.api?.tabs.reorder(order);
       }
       // Don't let the dragged tab leave the strip.
       const index = drag.order.indexOf(drag.id);
@@ -2812,8 +2053,37 @@ function App() {
     setSiteInfo(null);
   }, [activeTabId]);
 
-  const activeRuntime = activeTabForUi ? tabRuntime[activeTabForUi.id] : undefined;
-  const zoomPercent = Math.round((activeRuntime?.zoom ?? 1) * (activeRuntime?.pinch ?? 1) * 100);
+  const activeRuntime = activeTabForUi;
+
+  // Main lays the page views over .page-area: keep it told where that is. Checked after
+  // every render as well, since the area can move without resizing.
+  const pageAreaRef = useRef<HTMLDivElement | null>(null);
+  const pageAreaSentRef = useRef("");
+  const reportPageAreaRef = useRef(() => {});
+  reportPageAreaRef.current = () => {
+    const el = pageAreaRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    const key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+    if (key === pageAreaSentRef.current) return;
+    pageAreaSentRef.current = key;
+    window.api?.tabs.setPageArea(rect);
+  };
+  useLayoutEffect(() => reportPageAreaRef.current());
+  useEffect(() => {
+    const el = pageAreaRef.current;
+    if (!el) return;
+    const onChange = () => reportPageAreaRef.current();
+    const observer = new ResizeObserver(onChange);
+    observer.observe(el);
+    window.addEventListener("resize", onChange);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onChange);
+    };
+  }, []);
+  const zoomPercent = Math.round((activeRuntime?.zoom ?? 1) * 100);
   const activeIsWeb = Boolean(activeTabForUi && !isInternalUrl(activeTabForUi.url));
   const activeIsSecure = Boolean(activeTabForUi?.url.startsWith("https://"));
   const canGoBack = Boolean(activeTabForUi && activeTabForUi.historyIndex > 0);
@@ -2823,16 +2093,6 @@ function App() {
 
   useEffect(() => {
     setShowFindBar(false);
-  }, [activeTabId]);
-
-  useEffect(() => {
-    const webview = getActiveWebview();
-    if (!webview) return;
-    const handler = (e: any) => {
-      setFindMatches({ activeMatch: e.result.activeMatchOrdinal, matches: e.result.matches });
-    };
-    webview.addEventListener('found-in-page', handler);
-    return () => webview.removeEventListener('found-in-page', handler);
   }, [activeTabId]);
 
   useEffect(() => {
@@ -2879,7 +2139,7 @@ function App() {
           X: {mousePos.x} &nbsp; Y: {mousePos.y}
         </div>
       )}
-      {/* Overlay to capture mouse events during resizing / tab dragging, preventing webview interference */}
+      {/* Captures mouse events during resizing / tab dragging */}
       {(isResizingSidebar || isResizingDevtools || draggingTab) && (
         <div
           className="interaction-shield"
@@ -2896,7 +2156,7 @@ function App() {
       >
         {tabs.map((tab) => {
           const closing = closingIds.has(tab.id);
-          const runtime = tabRuntime[tab.id];
+          const runtime = tab;
           const title = tabDisplayTitle(tab);
           const isDragging = draggingTab?.id === tab.id;
           const narrow = effectiveTabWidth < 64;
@@ -3271,7 +2531,7 @@ function App() {
                   [
                     { label: "New tab", icon: "add", shortcut: "Ctrl+T", onSelect: () => addTab(NEW_TAB_URL) },
                     { label: "New Incognito window", icon: "domino_mask", shortcut: "Ctrl+Shift+N", onSelect: () => window.api?.openIncognitoWindow() },
-                    { label: "Reopen closed tab", icon: "undo", shortcut: "Ctrl+Shift+T", disabled: closedTabsRef.current.length === 0, onSelect: reopenClosedTab },
+                    { label: "Reopen closed tab", icon: "undo", shortcut: "Ctrl+Shift+T", disabled: tabsState.closedCount === 0, onSelect: reopenClosedTab },
                   ] as const
                 ).map((item) => (
                   <button key={item.label} type="button" className="app-menu-item" disabled={"disabled" in item && item.disabled} onClick={() => { setAppMenuOpen(false); item.onSelect(); }}>
@@ -3318,11 +2578,12 @@ function App() {
         </div>
       </div>
 
-      {/* Webview Container */}
-      <div className="webview-container" ref={webviewContainerRef}>
-        <div className="page-area">
-        {/* Rendered in a fixed order (by id) independent of strip order: moving a
-            <webview> in the DOM reloads it, so dragging tabs must never reorder these. */}
+      {/* Page area */}
+      <div className="webview-container">
+        <div className="page-area" ref={pageAreaRef}>
+        {/* Web pages are views main lays over this area; internal pages are drawn here
+            (main hides the page views while one is active). Fixed order (by id), so
+            dragging tabs never remounts an internal page. */}
         {[...tabs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((tab) => {
           if (isNewTabUrl(tab.url)) {
             return (
@@ -3399,31 +2660,8 @@ function App() {
                 <SettingsPage settings={settings} onClose={() => closeTab(tab.id)} />
               </div>
             );
-          } else {
-            return (
-              <webview
-                ref={(el) => {
-                  if (el) {
-                    webviewRefs.current.set(tab.id, el);
-                  } else {
-                    webviewRefs.current.delete(tab.id);
-                  }
-                }}
-                key={tab.id}
-                src={webviewSrcFor(tab)}
-                partition={WINDOW_CONFIG.partition}
-                // @ts-ignore
-                allowpopups="true"
-                style={
-                  !tab.isActive && agentWorkingTabIds.has(tab.id)
-                    // An agent is working in this tab while you look at another. display:none would
-                    // shrink its page to 0×0, so keep it laid out at full size behind everything.
-                    ? { position: "absolute", inset: 0, width: "100%", height: "100%", display: "flex", zIndex: -1, pointerEvents: "none" }
-                    : { flex: 1, height: "100%", display: tab.isActive ? "flex" : "none" }
-                }
-              />
-            );
           }
+          return null;
         })}
 
         {activeTabForUi && activeIsWeb && activeRuntime?.error && (
@@ -3538,7 +2776,7 @@ function App() {
               request={devtools[tab.id]}
               visible={tab.isActive && devtools[tab.id].open}
               width={devtoolsWidth}
-              getTargetId={() => getWebContentsIdForTab(tab.id)}
+              tabId={tab.id}
               onClose={() => closeDevToolsForTab(tab.id)}
               onResizeStart={(clientX) => {
                 devtoolsResizeRef.current = { startX: clientX, startWidth: devtoolsWidth };

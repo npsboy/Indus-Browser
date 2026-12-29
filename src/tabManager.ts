@@ -565,6 +565,8 @@ export class TabManager {
         this.win.contentView.addChildView(view);
         this.opts.setUpPage(wc);
         this.wirePage(tab.id, entry);
+        // Its first commit is the tab's current entry (post-redirect), not a new one.
+        this.pendingNav.add(tab.id);
         loadInto(wc, tab.url);
     }
 
@@ -810,7 +812,9 @@ export class TabManager {
             });
         }
 
-        target.openDevTools();
+        // "detach": the frontend fills its host. Docked modes leave a blank inspected-page
+        // placeholder in it (the docs' setDevToolsWebContents flow uses detach too).
+        target.openDevTools({ mode: "detach" });
 
         // A frontend that has just been attached to a fresh host loads with empty panels until
         // DevTools is closed and opened once more, so the first open of each host is "primed"
@@ -825,7 +829,7 @@ export class TabManager {
                     if (target.isDestroyed()) return;
                     devtoolsEntry.quietClose = true;
                     target.closeDevTools();
-                    target.openDevTools();
+                    target.openDevTools({ mode: "detach" });
                     // The reopened frontend needs a moment before it accepts a node to select.
                     setTimeout(inspect, 700);
                     setTimeout(inspect, 1500);

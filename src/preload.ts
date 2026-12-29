@@ -47,37 +47,59 @@ function isWindowMaximized(): Promise<boolean> {
   return ipcRenderer.invoke("window:is-maximized");
 }
 
-type NavCommit = { webContentsId: number; url: string; inPlace: boolean; replaced: boolean };
-
-function onNavCommit(callback: (info: NavCommit) => void) {
-  const listener = (_event: unknown, info: NavCommit) => callback(info);
-  ipcRenderer.on("browser:nav-commit", listener);
-  return () => ipcRenderer.removeListener("browser:nav-commit", listener);
-}
-
-function onAudioState(callback: (info: { webContentsId: number; audible: boolean }) => void) {
-  const listener = (_event: unknown, info: { webContentsId: number; audible: boolean }) => callback(info);
-  ipcRenderer.on("browser:audio-state", listener);
-  return () => ipcRenderer.removeListener("browser:audio-state", listener);
-}
-
 function writeClipboardText(text: string) {
   ipcRenderer.send("clipboard:write-text", text);
 }
 
-function openDevTools(targetId: number, hostId: number, inspectAt?: { x: number; y: number }) {
-  ipcRenderer.send("devtools:open", targetId, hostId, inspectAt);
-}
+// ---- Tabs (owned by main's TabManager, PLAN.md 3.1) ----
+// The UI renders `tabs:state` and sends intents; page events arrive as `tabs:event`.
+type Rect = { x: number; y: number; width: number; height: number };
 
-function closeDevTools(targetId: number) {
-  ipcRenderer.send("devtools:close", targetId);
-}
+const tabs = {
+  /** Once per UI load: the first state. `legacyTabs` (the old localStorage copy) is used only if main has none saved. */
+  init: (legacyTabs: unknown) => ipcRenderer.sendSync("tabs:init", legacyTabs),
+  onState: (callback: (state: any) => void) => {
+    const listener = (_event: unknown, state: any) => callback(state);
+    ipcRenderer.on("tabs:state", listener);
+    return () => ipcRenderer.removeListener("tabs:state", listener);
+  },
+  onEvent: (callback: (event: any) => void) => {
+    const listener = (_event: unknown, event: any) => callback(event);
+    ipcRenderer.on("tabs:event", listener);
+    return () => ipcRenderer.removeListener("tabs:event", listener);
+  },
+  create: (request: { id: string; url: string; background?: boolean; openerId?: string }) => ipcRenderer.send("tabs:create", request),
+  activate: (tabId: string, focusPage?: boolean) => ipcRenderer.send("tabs:activate", tabId, !!focusPage),
+  close: (tabId: string) => ipcRenderer.send("tabs:close", tabId),
+  closeOthers: (keepId: string, onlyToRight: boolean) => ipcRenderer.send("tabs:close-others", keepId, onlyToRight),
+  reopenClosed: (): string | null => ipcRenderer.sendSync("tabs:reopen-closed"),
+  reorder: (order: string[]) => ipcRenderer.send("tabs:reorder", order),
+  navigate: (tabId: string, url: string, focusPage?: boolean) => ipcRenderer.send("tabs:navigate", tabId, url, !!focusPage),
+  commitUrl: (tabId: string, url: string) => ipcRenderer.send("tabs:commit-url", tabId, url),
+  back: (tabId: string) => ipcRenderer.send("tabs:back", tabId),
+  forward: (tabId: string) => ipcRenderer.send("tabs:forward", tabId),
+  reload: (tabId: string, ignoreCache?: boolean) => ipcRenderer.send("tabs:reload", tabId, !!ignoreCache),
+  stop: (tabId: string) => ipcRenderer.send("tabs:stop", tabId),
+  setTitle: (tabId: string, title: string) => ipcRenderer.send("tabs:set-title", tabId, title),
+  toggleMuted: (tabId: string) => ipcRenderer.send("tabs:toggle-muted", tabId),
+  zoom: (tabId: string, direction: 1 | -1 | 0) => ipcRenderer.send("tabs:zoom", tabId, direction),
+  find: (tabId: string, query: string, forward: boolean, findNext: boolean) => ipcRenderer.send("tabs:find", tabId, query, forward, findNext),
+  stopFind: (tabId: string) => ipcRenderer.send("tabs:stop-find", tabId),
+  pageCommand: (tabId: string, command: string, arg?: unknown) => ipcRenderer.send("tabs:page-command", tabId, command, arg),
+  focusPage: (tabId: string) => ipcRenderer.send("tabs:focus-page", tabId),
+  setPageArea: (rect: Rect) => ipcRenderer.send("tabs:set-page-area", rect),
+  trackMouse: (on: boolean) => ipcRenderer.send("tabs:track-mouse", on),
+  openDevTools: (tabId: string, inspectAt?: { x: number; y: number }) => ipcRenderer.send("devtools:open", tabId, inspectAt),
+  closeDevTools: (tabId: string) => ipcRenderer.send("devtools:close", tabId),
+  setDevToolsBounds: (tabId: string, rect: Rect | null) => ipcRenderer.send("devtools:set-bounds", tabId, rect),
+};
 
-function onDevToolsClosed(callback: (targetId: number) => void) {
-  const listener = (_event: unknown, targetId: number) => callback(targetId);
-  ipcRenderer.on("devtools:closed", listener);
-  return () => ipcRenderer.removeListener("devtools:closed", listener);
-}
+// ---- Popup overlays: transparent views above the pages (renderer/src/lib/overlay.tsx) ----
+const overlay = {
+  set: (slot: string, rect: Rect | null, focusable?: boolean) => ipcRenderer.send("overlay:set", slot, rect, !!focusable),
+  focus: (slot: string) => ipcRenderer.send("overlay:focus", slot),
+  focusUi: () => ipcRenderer.send("overlay:focus-ui"),
+};
 
 function getAllCookies(): Promise<any[]> {
   return ipcRenderer.invoke("cookies:get-all");
@@ -97,24 +119,6 @@ function clearSiteData(site: string): Promise<void> {
 
 function clearAllSiteData(): Promise<void> {
   return ipcRenderer.invoke("cookies:clear-all");
-}
-
-type GuestPoint = { x: number; y: number };
-
-function onPinchZoom(callback: (direction: "in" | "out", point?: GuestPoint) => void) {
-  const listener = (_event: unknown, direction: "in" | "out", point?: GuestPoint) => callback(direction, point);
-  ipcRenderer.on("browser:pinch-zoom", listener);
-  return () => ipcRenderer.removeListener("browser:pinch-zoom", listener);
-}
-
-function onPinchPan(callback: (info: { webContentsId: number; dx: number; dy: number }) => void) {
-  const listener = (_event: unknown, info: { webContentsId: number; dx: number; dy: number }) => callback(info);
-  ipcRenderer.on("browser:pinch-pan", listener);
-  return () => ipcRenderer.removeListener("browser:pinch-pan", listener);
-}
-
-function setPinchZoomed(webContentsId: number, zoomed: boolean) {
-  ipcRenderer.send("browser:set-pinch-zoomed", webContentsId, zoomed);
 }
 
 function onDownloadStarted(callback: (_event: any, info: { id: string; filename: string }) => void) {
@@ -216,11 +220,6 @@ function onAgentMode(callback: (_event: any, sessionId: string, mode: 'dom' | 'v
 function onAgentStepWait(callback: (_event: any, sessionId: string, wait: { ms: number }) => void) {
   ipcRenderer.on('agent:step-wait', callback);
   return () => ipcRenderer.removeListener('agent:step-wait', callback);
-}
-
-function onOpenUrlInNewTab(callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) {
-  ipcRenderer.on('browser:open-url-in-new-tab', callback);
-  return () => ipcRenderer.removeListener('browser:open-url-in-new-tab', callback);
 }
 
 function chatRequest(payload: any): Promise<any> {
@@ -358,19 +357,13 @@ contextBridge.exposeInMainWorld('api', {
     minimizeWindow,
     maximizeWindow,
     closeWindow,
-    onPinchZoom,
-    onPinchPan,
-    setPinchZoomed,
+    tabs,
+    overlay,
     onBrowserCommand,
     onWindowMaximized,
     onWindowBlur,
     isWindowMaximized,
-    onAudioState,
-    onNavCommit,
     writeClipboardText,
-    openDevTools,
-    closeDevTools,
-    onDevToolsClosed,
     getAllCookies,
     countCookiesForUrl,
     removeCookie,
@@ -404,7 +397,6 @@ contextBridge.exposeInMainWorld('api', {
     onAgentMode,
     onAgentNotes,
     onAgentTip,
-    onOpenUrlInNewTab,
     chatRequest,
     chatStreamRequest,
     respondChatApproval,
