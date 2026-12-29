@@ -70,7 +70,7 @@ type SessionsStore = {
   stepDelays: Record<string, StepDelay>;
   stepDelayNow: number;
   /** Where the agent just clicked, over the tab you're looking at. */
-  agentCursor: { x: number; y: number } | null;
+  agentCursor: { x: number; y: number; sessionId: string } | null;
 };
 
 export const useSessionsStore = create<SessionsStore>(() => ({
@@ -467,14 +467,14 @@ offs.push(window.api?.onAgentApprovalCleared((sessionId, id) => removeApproval(s
 offs.push(window.api?.onAgentCursorFlash((_event: unknown, sessionId: string, pos: { x: number; y: number }) => {
   // Only meaningful over the tab you're looking at.
   const tabId = getAgentTabs()[sessionId];
-  if (getTabs().find(t => t.id === tabId)?.isActive) set({ agentCursor: { x: pos.x, y: pos.y } });
+  if (getTabs().find(t => t.id === tabId)?.isActive) set({ agentCursor: { x: pos.x, y: pos.y, sessionId } });
 }));
 
 // Main records the run's messages and status in the session; this only ends the live parts.
 offs.push(window.api?.onAgentDone((_event: unknown, sessionId: string) => {
   setAgentRunState(sessionId, null);
   removeApproval(sessionId);
-  if (sessionId === get().currentSessionId) set({ agentCursor: null });
+  if (get().agentCursor?.sessionId === sessionId) set({ agentCursor: null });
 }));
 
 offs.push(window.api?.onAgentTip((_event: unknown, sessionId: string, tip: AgentTip) => {
