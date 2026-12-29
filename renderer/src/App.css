@@ -1188,6 +1188,27 @@
   margin: 0;
 }
 
+.agent-feed-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 11px;
+  color: #71717a;
+  cursor: pointer;
+}
+
+.agent-feed-group-toggle:hover {
+  color: #a1a1aa;
+}
+
+.agent-feed-group-label {
+  letter-spacing: 0.02em;
+}
+
 .agent-feed-result {
   color: #52525b;
 }

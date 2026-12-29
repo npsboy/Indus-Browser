@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import logo from "../../assets/logos/Logo-Orange.png";
 import Chevron from "./Chevron";
@@ -31,6 +31,19 @@ function AgentFeedLine({ text }: { text: string }) {
   );
 }
 
+/** A run of agent narration and action lines, which the user can fold away. */
+function AgentFeedGroup({ actions, collapsed, onToggle, children }: { actions: number; collapsed: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <div className="agent-feed-group">
+      <button type="button" className="agent-feed-group-toggle" onClick={onToggle} aria-expanded={!collapsed}>
+        <span className="agent-feed-group-label">{actions === 1 ? '1 step' : `${actions} steps`}</span>
+        <Chevron expanded={!collapsed} />
+      </button>
+      {!collapsed && <div className="agent-feed-group-body">{children}</div>}
+    </div>
+  );
+}
+
 /** The open conversation: messages (a flat feed of agent narration and action lines), the reply being written, approval cards. */
 export default function Conversation({ endRef, loadingText }: ConversationProps) {
   const chatMessages = useSessionsStore((s) => s.chatMessages);
@@ -43,6 +56,14 @@ export default function Conversation({ endRef, loadingText }: ConversationProps)
   const isChatLoading = useSessionsStore((s) => !!s.summaries[s.currentSessionId]?.chatBusy);
   const hasAgentTab = useTabsStore((s) => !!s.tabsState.agentTabs[currentSessionId]);
 
+  // Folded feed groups, keyed by session and the index of the group's first message.
+  const [foldedGroups, setFoldedGroups] = useState<Set<string>>(() => new Set());
+  const toggleGroup = (key: string) => setFoldedGroups(prev => {
+    const next = new Set(prev);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+
   const toggleNotice = (index: number) => useSessionsStore.setState(s => ({ toggledNotices: toggled(s.toggledNotices, index) }));
 
   return (
@@ -54,6 +75,27 @@ export default function Conversation({ endRef, loadingText }: ConversationProps)
         </div>
       ) : (
         chatMessages.map((msg, i) => {
+          const inFeed = (m: { role: string } | undefined) => m?.role === 'narration' || m?.role === 'agent';
+          if (inFeed(msg)) {
+            // Only the first message of a run of narration and action lines renders the group.
+            if (inFeed(chatMessages[i - 1])) return null;
+            let end = i;
+            while (inFeed(chatMessages[end + 1])) end++;
+            const run = chatMessages.slice(i, end + 1);
+            const key = `${currentSessionId}:${i}`;
+            return (
+              <AgentFeedGroup
+                key={i}
+                actions={run.filter(m => m.role === 'agent').length}
+                collapsed={foldedGroups.has(key)}
+                onToggle={() => toggleGroup(key)}
+              >
+                {run.map((m, j) => m.role === 'narration'
+                  ? <div key={j} className="agent-narration">{m.text}</div>
+                  : <AgentFeedLine key={j} text={m.text} />)}
+              </AgentFeedGroup>
+            );
+          }
           if (msg.role === 'user') {
             return (
               <div key={i} className="chat-message chat-message-user">
@@ -72,12 +114,6 @@ export default function Conversation({ endRef, loadingText }: ConversationProps)
                 </div>
               </div>
             );
-          }
-          if (msg.role === 'narration') {
-            return <div key={i} className="agent-narration">{msg.text}</div>;
-          }
-          if (msg.role === 'agent') {
-            return <AgentFeedLine key={i} text={msg.text} />;
           }
           if (msg.role === 'mode') {
             const toAgent = msg.text === 'agent';
