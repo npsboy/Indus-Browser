@@ -3,7 +3,7 @@
 import { focusUiElement } from "./overlayDocs";
 import { isInternalUrl, isNewTabUrl } from "./internalUrls";
 import { hostnameOf, siteOf } from "./url";
-import { getActiveTab, getLiveTabs, getTabs, getWebContentsIdForTab, isClosing, markTabClosing, useTabsStore } from "../stores/tabsStore";
+import { getActiveTab, getGroups, getLiveTabs, getTabs, getWebContentsIdForTab, isClosing, markTabClosing, useTabsStore } from "../stores/tabsStore";
 import { focusAddressBar, omniboxEditing, setAddressBarValue, useOmniboxStore } from "../stores/omniboxStore";
 import { showZoomBubble, useChromeStore } from "../stores/chromeStore";
 import { disposeDevTools, isDevToolsOpen, markDevToolsClosed, requestDevTools } from "../stores/devtoolsStore";
@@ -101,6 +101,63 @@ export function closeOtherTabs(keepId: string, onlyToRight = false) {
   window.api?.tabs.closeOthers(keepId, onlyToRight);
   focusTabContent(keepId);
 }
+
+// ---- Groups ------------------------------------------------------------------
+
+export const GROUP_COLORS: { id: TabGroupColor; label: string; hex: string }[] = [
+  { id: "grey", label: "Grey", hex: "#9aa0a6" },
+  { id: "blue", label: "Blue", hex: "#8ab4f8" },
+  { id: "red", label: "Red", hex: "#f28b82" },
+  { id: "yellow", label: "Yellow", hex: "#fdd663" },
+  { id: "green", label: "Green", hex: "#81c995" },
+  { id: "pink", label: "Pink", hex: "#ff8bcb" },
+  { id: "purple", label: "Purple", hex: "#c58af9" },
+  { id: "cyan", label: "Cyan", hex: "#78d9ec" },
+];
+
+export const groupColorHex = (color: TabGroupColor) => GROUP_COLORS.find((c) => c.id === color)?.hex ?? GROUP_COLORS[0].hex;
+export const groupLabel = (group: TabGroup) => group.name || "Unnamed group";
+
+/** Puts tabs into a new group and opens its name box. */
+export function createGroupFromTabs(tabIds: string[]) {
+  const id = crypto.randomUUID();
+  useTabsStore.setState({ renamingGroupId: id });
+  window.api?.tabs.groupCreate(tabIds, id);
+}
+
+export function renameGroup(groupId: string) {
+  useTabsStore.setState({ renamingGroupId: groupId });
+}
+
+export function toggleGroupCollapsed(group: TabGroup) {
+  window.api?.tabs.groupUpdate(group.id, { collapsed: !group.collapsed });
+}
+
+export function closeGroup(groupId: string) {
+  const members = getLiveTabs().filter((t) => t.groupId === groupId);
+  if (members.length === 0) return;
+  members.forEach((t) => disposeDevTools(t.id));
+  window.api?.tabs.groupClose(groupId);
+  window.setTimeout(() => {
+    const active = getActiveTab();
+    if (active) focusTabContent(active.id);
+  }, 60);
+}
+
+export function addTabToNewGroup(tabId: string) {
+  createGroupFromTabs([tabId]);
+}
+
+/** A new tab at the end of a group (and its group expanded). */
+export function newTabInGroup(group: TabGroup) {
+  if (group.collapsed) window.api?.tabs.groupUpdate(group.id, { collapsed: false });
+  const id = crypto.randomUUID();
+  window.api?.tabs.groupNewTab(group.id, id);
+  setAddressBarValue("");
+  window.requestAnimationFrame(() => focusAddressBar(true));
+}
+
+export const otherGroups = (tab: { groupId?: string }) => getGroups().filter((g) => g.id !== tab.groupId);
 
 export function toggleTabMuted(tabId: string) {
   window.api?.tabs.toggleMuted(tabId);

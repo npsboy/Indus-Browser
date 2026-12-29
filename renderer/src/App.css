@@ -37,7 +37,7 @@
   font-family: "Segoe UI", sans-serif;
 }
 
-.tab, .new-tab-button, .window-controls {
+.tab, .tab-group, .tab-group-chip, .new-tab-button, .window-controls {
   -webkit-app-region: no-drag;
 }
 .tab {
@@ -224,6 +224,213 @@
 .tab.narrow.active .tab-favicon,
 .tab.narrow.active .tab-spinner {
   display: none;
+}
+
+/* ---- Tab groups ---------------------------------------------------------- */
+
+/* A group: its chip, then its tabs, with a thin colored line under the tabs. */
+.tab-group {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.tab-group::after {
+  content: "";
+  position: absolute;
+  left: var(--line-left, 0);
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--gc);
+  pointer-events: none;
+  z-index: 2;
+  transition: height 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tab-group.dragging {
+  z-index: 4;
+  cursor: grabbing;
+  filter: drop-shadow(0 4px 10px var(--shadow-color-3));
+}
+
+/* A dragged tab is resting over the group: its list is open. */
+.tab-group.drop-open::after {
+  height: 3px;
+  box-shadow: 0 0 10px var(--gc);
+}
+
+.tab-group .tab:not(.active):not(:hover) + .tab:not(.active):not(:hover)::before {
+  background: color-mix(in srgb, var(--gc) 35%, var(--border));
+}
+
+/* A tab that just joined or left a group, and its group's chip. */
+.tab.flash {
+  animation: tab-flash 0.9s ease-out;
+}
+
+@keyframes tab-flash {
+  0% { box-shadow: inset 0 0 0 2px var(--gc, var(--accent)); background-color: color-mix(in srgb, var(--gc, var(--accent)) 35%, transparent); }
+  100% { box-shadow: inset 0 0 0 2px transparent; }
+}
+
+.tab-group-chip.bump {
+  animation: chip-bump 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes chip-bump {
+  30% { transform: scale(1.18); }
+}
+
+/* The vertical list of a group's tabs a dragged tab can be dropped into (an overlay above the page). */
+.tab-drop-list {
+  position: absolute;
+  left: var(--line-left, 0);
+  top: calc(100% + 4px);
+  box-sizing: border-box;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-popup);
+  border: 1px solid color-mix(in srgb, var(--gc) 55%, var(--border-medium));
+  box-shadow: 0 10px 28px var(--shadow-color-4);
+  font-family: "Segoe UI", sans-serif;
+  animation: drop-list-in 0.14s ease-out;
+}
+
+@keyframes drop-list-in {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
+.tab-drop-row {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.tab-drop-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Where the dragged tab would land. */
+.tab-drop-line {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 3px;
+  margin-top: -1.5px;
+  border-radius: 2px;
+  background: var(--gc);
+  box-shadow: 0 0 8px var(--gc);
+  transition: top 0.08s ease-out;
+  pointer-events: none;
+}
+
+/* A tab folded away by a collapsed group (kept mounted so it can slide open again). */
+.tab.folded {
+  padding-left: 0;
+  padding-right: 0;
+  margin-right: -6px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tab-group-chip {
+  align-self: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--gc);
+  color: #1b1b1d;
+  font: 600 12px "Segoe UI", sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: default;
+  user-select: none;
+  transition: filter 0.15s ease, transform 0.1s ease, width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.tab-group-chip:hover {
+  filter: brightness(1.1);
+}
+
+.tab-group-chip:active {
+  transform: scale(0.96);
+}
+
+.tab-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-group-count {
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.tab-group-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.tab-group-chip.running .tab-group-icon {
+  animation: group-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes group-pulse {
+  50% { opacity: 0.35; }
+}
+
+.tab-group-chip.editing {
+  width: auto;
+  padding: 0 2px;
+  overflow: visible;
+}
+
+.tab-group-input {
+  box-sizing: content-box;
+  height: 18px;
+  padding: 0 8px;
+  border: none;
+  outline: none;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #1b1b1d;
+  font: 600 12px "Segoe UI", sans-serif;
+}
+
+.tab-group-input::placeholder {
+  color: var(--text-faint);
+  font-weight: 500;
 }
 
 .new-tab-button {

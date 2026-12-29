@@ -4,7 +4,10 @@ import type { MenuItem } from "../components/ContextMenu";
 import { NEW_TAB_URL, isInternalUrl } from "./internalUrls";
 import { searchEngineName, webSearchUrl } from "./url";
 import { IS_INCOGNITO } from "./windowConfig";
-import { addTab, closeOtherTabs, closeTab, goBack, goForward, openDevToolsForTab, reopenClosedTab, toggleTabMuted } from "./tabActions";
+import {
+  GROUP_COLORS, addTab, addTabToNewGroup, closeGroup, closeOtherTabs, closeTab, goBack, goForward, groupColorHex, groupLabel, newTabInGroup,
+  openDevToolsForTab, otherGroups, renameGroup, reopenClosedTab, toggleGroupCollapsed, toggleTabMuted,
+} from "./tabActions";
 import { getLiveTabs, getTabs, useTabsStore, type Tab } from "../stores/tabsStore";
 import { useChromeStore } from "../stores/chromeStore";
 
@@ -25,6 +28,14 @@ export function openTabContextMenu(e: ReactMouseEvent, tab: Tab) {
       items: [
         { label: "New tab to the right", icon: "add", onSelect: () => addTab(NEW_TAB_URL, { openerId: tab.id }) },
         SEPARATOR,
+        { label: "Add to new group", icon: "tab_group", onSelect: () => addTabToNewGroup(tab.id) },
+        ...otherGroups(tab).map((g): MenuItem => ({
+          label: `Add to ${groupLabel(g)}`,
+          color: groupColorHex(g.color),
+          onSelect: () => window.api?.tabs.groupAdd(tab.id, g.id),
+        })),
+        ...(tab.groupId ? [{ label: "Remove from group", icon: "tab_close", onSelect: () => window.api?.tabs.groupRemove(tab.id) } as MenuItem] : []),
+        SEPARATOR,
         { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", disabled: !hasPage, onSelect: () => window.api?.tabs.reload(tab.id) },
         { label: "Duplicate", icon: "tab_duplicate", onSelect: () => addTab(tab.url, { openerId: tab.id }) },
         { label: muted ? "Unmute tab" : "Mute tab", icon: muted ? "volume_up" : "volume_off", disabled: !hasPage, onSelect: () => toggleTabMuted(tab.id) },
@@ -34,6 +45,28 @@ export function openTabContextMenu(e: ReactMouseEvent, tab: Tab) {
         { label: "Close tabs to the right", disabled: index === live.length - 1, onSelect: () => closeOtherTabs(tab.id, true) },
         SEPARATOR,
         { label: "Reopen closed tab", icon: "undo", shortcut: "Ctrl+Shift+T", disabled: closedCount === 0, onSelect: reopenClosedTab },
+      ],
+    },
+  });
+}
+
+/** Right-click on a group's chip. */
+export function openGroupContextMenu(e: ReactMouseEvent, group: TabGroup) {
+  e.preventDefault();
+  e.stopPropagation();
+  useChromeStore.setState({
+    contextMenu: {
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Rename group", icon: "edit", onSelect: () => renameGroup(group.id) },
+        { type: "swatches", colors: GROUP_COLORS, current: group.color, onPick: (color) => window.api?.tabs.groupUpdate(group.id, { color: color as TabGroupColor }) },
+        SEPARATOR,
+        { label: "New tab in group", icon: "add", onSelect: () => newTabInGroup(group) },
+        { label: group.collapsed ? "Expand group" : "Collapse group", icon: group.collapsed ? "unfold_more" : "unfold_less", onSelect: () => toggleGroupCollapsed(group) },
+        SEPARATOR,
+        { label: "Ungroup", icon: "tab_unselected", onSelect: () => window.api?.tabs.groupUngroup(group.id) },
+        { label: "Close group", icon: "close", danger: true, onSelect: () => closeGroup(group.id) },
       ],
     },
   });

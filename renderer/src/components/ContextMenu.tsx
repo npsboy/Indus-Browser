@@ -10,7 +10,10 @@ export type MenuItem =
       shortcut?: string;
       icon?: string;
       danger?: boolean;
+      /** A colored dot in place of the icon (tab group entries). */
+      color?: string;
     }
+  | { type: "swatches"; colors: { id: string; label: string; hex: string }[]; current?: string; onPick: (id: string) => void }
   | { type: "separator" };
 
 export type ContextMenuState = { x: number; y: number; items: MenuItem[] };
@@ -54,7 +57,7 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
 
   function moveActive(step: 1 | -1) {
     const enabled = items
-      .map((item, i) => (item.type !== "separator" && !item.disabled ? i : -1))
+      .map((item, i) => ((item.type === undefined || item.type === "item") && !item.disabled ? i : -1))
       .filter((i) => i >= 0);
     if (enabled.length === 0) return;
     const pos = enabled.indexOf(activeIndex);
@@ -63,7 +66,7 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
   }
 
   function select(item: MenuItem) {
-    if (item.type === "separator" || item.disabled) return;
+    if ((item.type !== undefined && item.type !== "item") || item.disabled) return;
     onClose();
     item.onSelect();
   }
@@ -112,6 +115,23 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
         {items.map((item, i) =>
           item.type === "separator" ? (
             <div key={`sep-${i}`} className="context-menu-separator" role="separator" />
+          ) : item.type === "swatches" ? (
+            <div key={`swatches-${i}`} className="context-menu-swatches" role="group" aria-label="Color">
+              {item.colors.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`context-menu-swatch${c.id === item.current ? " current" : ""}`}
+                  style={{ background: c.hex }}
+                  title={c.label}
+                  aria-label={c.label}
+                  onClick={() => {
+                    onClose();
+                    item.onPick(c.id);
+                  }}
+                />
+              ))}
+            </div>
           ) : (
             <div
               key={`${item.label}-${i}`}
@@ -122,9 +142,15 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
               onMouseLeave={() => setActiveIndex(-1)}
               onClick={() => select(item)}
             >
-              <span className="context-menu-icon material-symbols-outlined" aria-hidden="true">
-                {item.icon ?? ""}
-              </span>
+              {item.color ? (
+                <span className="context-menu-icon context-menu-dot" aria-hidden="true">
+                  <span style={{ background: item.color }} />
+                </span>
+              ) : (
+                <span className="context-menu-icon material-symbols-outlined" aria-hidden="true">
+                  {item.icon ?? ""}
+                </span>
+              )}
               <span className="context-menu-label">{item.label}</span>
               {item.shortcut && <span className="context-menu-shortcut">{item.shortcut}</span>}
             </div>
