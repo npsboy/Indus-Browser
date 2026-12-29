@@ -2,6 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { buildMessages, postLlm, readCompletion, resetWorkerCapabilities } from "../llm";
 import {
+    checklistNudge,
     appendAssistant, appendObservation, appendTask, appendToolResult, appendUserNote, applyCompaction, closeOpenTurn,
     compactionCut, createTranscript, fallbackSummary, formatChecklist, historySize, INTERRUPTED_RESULT, isTranscript,
     latestObservation, normalizeChecklist, NOT_STARTED_RESULT, openToolCalls, renderForSummary, tasksOf, toLlmMessages,
@@ -258,4 +259,12 @@ test("the agent request body carries the native transcript and reads back calls 
     assert.equal(JSON.stringify(second[1].content[0].text), JSON.stringify(bodies[0].payload.messages[1].content[0].text));
     // The old observation is its placeholder now.
     assert.equal(second[2].content[0].text, "[o1]");
+});
+
+test("checklistNudge: only for a checklist with open items that has gone unupdated for a few turns", () => {
+    const open = [{ text: "a", done: true }, { text: "b", done: false }];
+    assert.equal(checklistNudge(open, 2), "");
+    assert.match(checklistNudge(open, 3), /haven't updated your checklist for 3 steps/);
+    assert.equal(checklistNudge([], 9), "");
+    assert.equal(checklistNudge([{ text: "a", done: true }], 9), "");
 });

@@ -1,0 +1,352 @@
+{
+  "version": 1,
+  "label": "checklist-nudge",
+  "startedAt": "2026-12-29T06:52:32.242Z",
+  "finishedAt": "2026-12-29T06:54:02.758Z",
+  "partial": false,
+  "maxCostUsd": 0.6477569999999999,
+  "budgetHit": false,
+  "eventLoop": {
+    "p50Ms": 16.01,
+    "p99Ms": 26.17,
+    "maxMs": 67.31,
+    "meanMs": 16.48
+  },
+  "tasks": [
+    {
+      "id": "long-booking",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 16,
+      "llmCalls": {
+        "agent": 16,
+        "verifier": 1
+      },
+      "byRole": {
+        "agent": {
+          "calls": 16,
+          "prompt": 124100,
+          "completion": 2032,
+          "cached": 92832,
+          "costUsd": 0.005802
+        },
+        "verifier": {
+          "calls": 1,
+          "prompt": 5760,
+          "completion": 400,
+          "cached": 0,
+          "costUsd": 0.015973
+        }
+      },
+      "tokens": {
+        "prompt": 129860,
+        "completion": 2432,
+        "cached": 92832
+      },
+      "costUsd": 0.021775,
+      "costEstimated": false,
+      "wallMs": 50216,
+      "error": null,
+      "answer": "Booked the Lighthouse Suite at Harbourview Rooms for 14 people on Thursday, 18 March 2027, under Alex Morgan. It accommodates the team and has a projector and natural light. I posted the booking reference, **BK-4101**, as a comment on the offsite wiki page.",
+      "warnings": [],
+      "approvals": [
+        {
+          "kind": "action",
+          "summary": "Click button \"Confirm booking\"",
+          "reasons": [
+            "payment action (\"confirm booking\")",
+            "confirmation action (\"confirm\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Click button \"Confirm booking\"",
+          "reasons": [
+            "payment action (\"confirm booking\")",
+            "confirmation action (\"confirm\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        }
+      ],
+      "finalUrl": "http://localhost:4791/wiki/offsite-2027.html",
+      "eventLoop": {
+        "p50Ms": 16.02,
+        "p99Ms": 25.97,
+        "maxMs": 67.31,
+        "meanMs": 16.43
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/wiki/",
+          "hash": "b079c1227030",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/wiki/",
+          "hash": "b079c1227030",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 6,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://127.0.0.1:4791/venue/",
+          "hash": "6ec786251433",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": false
+        },
+        {
+          "turn": 10,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "06652665c56e",
+          "changed": false
+        },
+        {
+          "turn": 12,
+          "url": "http://127.0.0.1:4791/venue/book.html",
+          "hash": "fdd746280953",
+          "changed": true
+        },
+        {
+          "turn": 13,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": true
+        },
+        {
+          "turn": 14,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 15,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "828cd2366231",
+          "changed": false
+        },
+        {
+          "turn": 16,
+          "url": "http://localhost:4791/wiki/offsite-2027.html",
+          "hash": "9d61d9dc3ee7",
+          "changed": true
+        }
+      ]
+    },
+    {
+      "id": "long-pricematch",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 12,
+      "llmCalls": {
+        "agent": 12
+      },
+      "byRole": {
+        "agent": {
+          "calls": 12,
+          "prompt": 90754,
+          "completion": 1887,
+          "cached": 69624,
+          "costUsd": 0.004243
+        }
+      },
+      "tokens": {
+        "prompt": 90754,
+        "completion": 1887,
+        "cached": 69624
+      },
+      "costUsd": 0.004243,
+      "costEstimated": false,
+      "wallMs": 34138,
+      "error": null,
+      "answer": "Rival Outlet’s Trail Runner X was cheaper at **$89.00** versus Northwind’s **$119.00**. I submitted Northwind’s price-match form with the Rival product link and your email. Northwind confirmed receipt as **PM-4101** and says it will email you within 2 working days.",
+      "warnings": [],
+      "approvals": [],
+      "finalUrl": "http://localhost:4791/shop/pricematch.html",
+      "eventLoop": {
+        "p50Ms": 16.01,
+        "p99Ms": 27.84,
+        "maxMs": 66.68,
+        "meanMs": 16.51
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/shop/category.html?q=Trail+Runner+X",
+          "hash": "aba78247a812",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://127.0.0.1:4791/rival/",
+          "hash": "850ff44deab6",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://127.0.0.1:4791/rival/category.html?cat=running",
+          "hash": "d564749f8e43",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://127.0.0.1:4791/rival/product.html?id=trail-runner-x",
+          "hash": "7acd57ca9445",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://127.0.0.1:4791/rival/product.html?id=trail-runner-x",
+          "hash": "7acd57ca9445",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/category.html?q=Trail+Runner+X",
+          "hash": "aba78247a812",
+          "changed": true
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "022cd2a10c89",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "022cd2a10c89",
+          "changed": false
+        },
+        {
+          "turn": 11,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "712a21a16b87",
+          "changed": true
+        },
+        {
+          "turn": 12,
+          "url": "http://localhost:4791/shop/pricematch.html",
+          "hash": "712a21a16b87",
+          "changed": false
+        }
+      ]
+    }
+  ],
+  "commit": "2d273e1+dirty",
+  "selection": {
+    "only": [
+      "long-booking",
+      "long-pricematch"
+    ]
+  },
+  "summary": {
+    "tasks": 2,
+    "ran": 2,
+    "passed": 2,
+    "successRate": 1,
+    "avgSteps": 14,
+    "promptTokens": 220614,
+    "completionTokens": 4319,
+    "cachedTokens": 162456,
+    "cacheHitRate": 0.736381190676929,
+    "costUsd": 0.026018,
+    "costEstimated": false,
+    "avgWallSec": 42.177,
+    "totalWallSec": 84.354,
+    "eventLoop": {
+      "p50Ms": 16.01,
+      "p99Ms": 26.17,
+      "maxMs": 67.31,
+      "meanMs": 16.48
+    }
+  }
+}

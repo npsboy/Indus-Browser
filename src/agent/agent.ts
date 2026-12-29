@@ -31,7 +31,7 @@ import { armPageActivity, pageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUI
 import { scrollPollState } from "./settle";
 import {
     appendAssistant, appendObservation, appendTask, appendToolResult, appendUserNote, applyCompaction, closeOpenTurn,
-    compactionCut, createTranscript, fallbackSummary, formatChecklist, historySize, isTranscript, latestObservation,
+    compactionCut, createTranscript, fallbackSummary, formatChecklist, checklistNudge, historySize, isTranscript, latestObservation,
     normalizeChecklist, renderForSummary, tasksOf, toLlmMessages, uniqueCallIds,
     type AgentTranscript, type ChecklistItem,
 } from "./transcript";
@@ -223,9 +223,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return `\n\n=== YOUR NOTEPAD (written by you earlier) ===\n${transcript.notes}\n=== END OF NOTEPAD ===`;
     }
 
+    /** Page views shown since the agent last wrote its checklist (for the reminder). */
+    let turnsSinceChecklistUpdate = 0;
+
     function checklistContext(): string {
         if (transcript.checklist.length === 0) return "";
-        return `\n\nYour checklist (update it with plan):\n${formatChecklist(transcript.checklist)}`;
+        turnsSinceChecklistUpdate++;
+        return `\n\nYour checklist (update it with plan):\n${formatChecklist(transcript.checklist)}${checklistNudge(transcript.checklist, turnsSinceChecklistUpdate)}`;
     }
 
     /** The agent's tab as of the last check; when it changes, the agent has more than one tab in play. */
@@ -299,6 +303,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     /** Replaces the checklist and shows it in the sidebar. */
     function setChecklist(items: ChecklistItem[]): void {
         transcript.checklist = items;
+        turnsSinceChecklistUpdate = 0;
         emit("agent:plan", items);
         changed();
     }

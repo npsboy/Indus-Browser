@@ -285,6 +285,18 @@ export function formatChecklist(items: readonly ChecklistItem[]): string {
     return items.map((item, i) => `[${item.done ? "x" : " "}] ${i + 1}. ${item.text}`).join("\n");
 }
 
+/** Turns without a checklist update after which the page view reminds the agent to keep it current. */
+export const CHECKLIST_NUDGE_AFTER_TURNS = 3;
+
+/**
+ * A short reminder for the newest page view when the agent has a checklist with open items but has
+ * not touched it for a few turns (it often forgets to tick items off). Empty when nothing is due.
+ */
+export function checklistNudge(items: readonly ChecklistItem[], turnsSinceUpdate: number): string {
+    if (items.length === 0 || items.every(i => i.done) || turnsSinceUpdate < CHECKLIST_NUDGE_AFTER_TURNS) return "";
+    return `\n(You haven't updated your checklist for ${turnsSinceUpdate} steps. If any item is done now, tick it off with plan in your next reply.)`;
+}
+
 /** Most items a checklist keeps, and the longest item text. */
 export const CHECKLIST_MAX_ITEMS = 20;
 export const CHECKLIST_MAX_TEXT = 200;
