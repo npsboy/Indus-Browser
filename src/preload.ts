@@ -51,6 +51,10 @@ function writeClipboardText(text: string) {
   ipcRenderer.send("clipboard:write-text", text);
 }
 
+function translateText(text: string, target: string): Promise<{ ok: boolean; text?: string; from?: string }> {
+  return ipcRenderer.invoke("translate:text", text, target);
+}
+
 // ---- Tabs (owned by main's TabManager, PLAN.md 3.1) ----
 // The UI renders `tabs:state` and sends intents; page events arrive as `tabs:event`.
 type Rect = { x: number; y: number; width: number; height: number };
@@ -461,6 +465,7 @@ contextBridge.exposeInMainWorld('api', {
     onWindowBlur,
     isWindowMaximized,
     writeClipboardText,
+    translateText,
     getAllCookies,
     countCookiesForUrl,
     removeCookie,

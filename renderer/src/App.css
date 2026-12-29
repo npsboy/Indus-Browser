@@ -1004,6 +1004,33 @@
   animation: menu-in 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.translate-popup {
+  position: fixed;
+  z-index: 10000;
+  width: 380px;
+  max-width: calc(100vw - 16px);
+  background: var(--bg-popup);
+  border: 1px solid var(--border-medium);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px var(--shadow-color-3), 0 2px 6px var(--shadow-color-2);
+  outline: none;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-family: "Segoe UI", sans-serif;
+  animation: menu-in 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.translate-tabs { display: flex; align-items: center; gap: 4px; padding: 6px 8px 0; border-bottom: 1px solid var(--border-medium); }
+.translate-tab { flex: 1; text-align: center; padding: 10px 8px; font-weight: 600; font-size: 14px; border-radius: 6px 6px 0 0; opacity: 0.75; }
+.translate-tab.active { border-bottom: 2px solid var(--accent); color: var(--accent); opacity: 1; }
+.translate-close { background: none; border: 0; color: inherit; cursor: pointer; padding: 4px; border-radius: 50%; display: flex; }
+.translate-close:hover { background: rgba(127, 127, 127, 0.2); }
+.translate-body { padding: 16px; font-size: 15px; line-height: 1.45; max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
+.translate-actions { display: flex; justify-content: flex-end; padding: 0 16px 14px; }
+.translate-full { background: none; border: 1px solid var(--accent); color: var(--accent); border-radius: 20px; padding: 8px 18px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.translate-full:hover:not(:disabled) { background: rgba(var(--accent-rgb), 0.12); }
+.translate-full:disabled { opacity: 0.4; cursor: default; }
+.translate-footer { padding: 10px 16px; font-size: 13px; opacity: 0.55; background: rgba(127, 127, 127, 0.1); }
+
 @keyframes menu-in {
   from { opacity: 0; transform: scale(0.96); }
 }

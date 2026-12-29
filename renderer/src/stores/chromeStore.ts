@@ -12,6 +12,8 @@ export type DownloadEntry = { id: string; filename: string; percent: number | nu
 
 type ChromeStore = {
   contextMenu: ContextMenuState | null;
+  /** The "Translate selection" popup: anchor point, the source text, target language and the tab's page URL. */
+  translatePopup: { x: number; y: number; text: string; target: string; tabId: string; pageUrl: string } | null;
   appMenuOpen: boolean;
   /** The site information popover (the address bar's tune / "Not secure" button). */
   siteInfo: SiteInfoState | null;
@@ -38,6 +40,7 @@ type ChromeStore = {
 
 export const useChromeStore = create<ChromeStore>(() => ({
   contextMenu: null,
+  translatePopup: null,
   appMenuOpen: false,
   siteInfo: null,
   zoomBubble: null,
@@ -66,7 +69,7 @@ const offs: Array<(() => void) | undefined> = [];
 // The window frame.
 window.api?.isWindowMaximized?.().then((isMaximized) => set({ isMaximized })).catch(() => {});
 offs.push(window.api?.onWindowMaximized((isMaximized) => set({ isMaximized })));
-offs.push(window.api?.onWindowBlur(() => set({ contextMenu: null, appMenuOpen: false, siteInfo: null })));
+offs.push(window.api?.onWindowBlur(() => set({ contextMenu: null, translatePopup: null, appMenuOpen: false, siteInfo: null })));
 
 // Download toasts.
 offs.push(window.api?.onDownloadStarted((_event: unknown, info: { id: string; filename: string }) => {

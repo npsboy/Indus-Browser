@@ -6,7 +6,7 @@ import { searchEngineName, webSearchUrl } from "./url";
 import { IS_INCOGNITO } from "./windowConfig";
 import {
   GROUP_COLORS, addTab, addTabToNewGroup, closeGroup, closeOtherTabs, closeTab, goBack, goForward, groupColorHex, groupLabel, newTabInGroup,
-  openDevToolsForTab, otherGroups, renameGroup, reopenClosedTab, toggleGroupCollapsed, toggleTabMuted,
+  navigateTabToUrl, openDevToolsForTab, otherGroups, renameGroup, reopenClosedTab, toggleGroupCollapsed, toggleTabMuted,
 } from "./tabActions";
 import { getLiveTabs, getTabs, useTabsStore, type Tab } from "../stores/tabsStore";
 import { useChromeStore } from "../stores/chromeStore";
@@ -80,6 +80,8 @@ export function openPageContextMenu(tabId: string, params: PageContextMenuParams
   const page = (command: string, arg?: unknown) => () => window.api?.tabs.pageCommand(tabId, command, arg);
   const copy = (text: string) => window.api?.writeClipboardText(text);
   const items: MenuItem[] = [];
+  const targetLang = (navigator.language || "en").split("-")[0];
+  const pageUrl = tab?.history[tab.historyIndex] ?? "";
 
   const linkURL: string = params.linkURL || "";
   const srcURL: string = params.srcURL || "";
@@ -127,6 +129,7 @@ export function openPageContextMenu(tabId: string, params: PageContextMenuParams
     items.push(
       { label: "Copy", icon: "content_copy", shortcut: "Ctrl+C", onSelect: page("copy") },
       { label: `Search ${searchEngineName()} for “${preview}”`, icon: "search", onSelect: () => addTab(webSearchUrl(selection), { openerId: tabId }) },
+      { label: "Translate selection", icon: "translate", onSelect: () => useChromeStore.setState({ translatePopup: { x: x + params.viewX, y: y + params.viewY, text: selection, target: targetLang, tabId, pageUrl } }) },
       SEPARATOR
     );
   }
@@ -137,6 +140,7 @@ export function openPageContextMenu(tabId: string, params: PageContextMenuParams
       { label: "Forward", icon: "arrow_forward", shortcut: "Alt+Right", disabled: !tab || tab.historyIndex >= tab.history.length - 1, onSelect: goForward },
       { label: "Reload", icon: "refresh", shortcut: "Ctrl+R", onSelect: () => window.api?.tabs.reload(tabId) },
       SEPARATOR,
+      { label: "Translate page", icon: "translate", disabled: !pageUrl || isInternalUrl(pageUrl), onSelect: () => navigateTabToUrl(tabId, `https://translate.google.com/translate?sl=auto&tl=${targetLang}&u=${encodeURIComponent(pageUrl)}`) },
       { label: "Print…", icon: "print", onSelect: page("print") },
       SEPARATOR
     );

@@ -500,7 +500,21 @@ ipcMain.handle('window:is-maximized', (event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
 });
 
-ipcMain.on('clipboard:write-text', (_event, text: string) => {
+// Selected-text translation popup (right-click > Translate selection).
+ipcMain.handle("translate:text", async (_event, text: unknown, target: unknown) => {
+  if (typeof text !== "string" || typeof target !== "string" || !text.trim()) return { ok: false };
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&dt=t&q=${encodeURIComponent(text.slice(0, 5000))}`;
+    const res = await fetch(url);
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as [Array<[string]>, unknown, string];
+    return { ok: true, text: data[0].map((s) => s[0]).join(""), from: data[2] };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.on('clipboard:write-text',(_event, text: string) => {
     if (typeof text === "string") clipboard.writeText(text);
 });
 

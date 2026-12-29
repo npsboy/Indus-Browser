@@ -209,6 +209,7 @@ declare global {
       onWindowBlur: (callback: () => void) => (() => void);
       isWindowMaximized: () => Promise<boolean>;
       writeClipboardText: (text: string) => void;
+      translateText: (text: string, target: string) => Promise<{ ok: boolean; text?: string; from?: string }>;
       getAllCookies: () => Promise<BrowserCookie[]>;
       countCookiesForUrl: (url: string) => Promise<number>;
       removeCookie: (cookie: { domain?: string; path?: string; secure?: boolean; name: string }) => Promise<void>;

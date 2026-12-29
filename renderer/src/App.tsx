@@ -10,7 +10,7 @@ import TabStrip from "./components/TabStrip";
 import Toolbar from "./components/Toolbar";
 import PageArea from "./components/PageArea";
 import DevToolsPanels from "./components/DevToolsPanels";
-import { ContextMenuHost, InteractionShield, MouseCoords } from "./components/ChromeOverlays";
+import { ContextMenuHost, InteractionShield, MouseCoords, TranslatePopupHost } from "./components/ChromeOverlays";
 import AgentCursor from "./components/AgentSidebar/AgentCursor";
 import AgentSidebar from "./components/AgentSidebar/AgentSidebar";
 
@@ -41,6 +41,7 @@ function App() {
       {/* Captures mouse events during resizing / tab dragging */}
       <InteractionShield />
       <ContextMenuHost />
+      <TranslatePopupHost />
 
       <TabStrip />
       <Toolbar />
