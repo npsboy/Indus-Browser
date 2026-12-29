@@ -36,6 +36,11 @@ import {
     type AgentTranscript, type ChecklistItem,
 } from "./transcript";
 import { buildVerifierPayload, MAX_VERIFIER_REJECTIONS, parseVerdict, shouldVerify, type Verdict } from "./verifier";
+import {
+    actionKey, createLoopDetector, fingerprint, screenshotThumb, shouldExtendBudget,
+    BUDGET_EXTENSION_MS, BUDGET_EXTENSION_TURNS, PROGRESS_WINDOW, STOP_AT,
+    type LoopDetector, type LoopVerdict, type PageFingerprint, type Thumb,
+} from "./loopDetector";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -450,7 +455,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         if (TARGETING_MODE !== "labels") return "";
         if (observationMode === "visual") return `\nView: screenshot_always (labelled screenshot every step). Call view "text" to go back to the faster text snapshot once you don't need to see the page.`;
         return hasImage
-            ? `\nView: text. This step includes the screenshot you asked for (this time only).`
+            ? `\nView: text. This step includes a screenshot (this time only).`
             : `\nView: text (text snapshot, no screenshot). Call view "screenshot_once" to see the page once, or view "screenshot_always" for a screenshot every step.`;
     }
 
@@ -483,14 +488,19 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return response.json();
     }
 
-    /** One model turn: the whole transcript after the static system prompt (PLAN.md 2.1). */
-    async function callModel() {
-        const data = await postJson("agent", {
+    /**
+     * One model turn: the whole transcript after the static system prompt (PLAN.md 2.1). `role` is
+     * `agent`, or `agent_strong` while loop detection has escalated (PLAN.md 2.8), on the same transcript.
+     */
+    async function callModel(role: AgentRole) {
+        const data = await postJson(role, {
             messages: buildMessages(toLlmMessages(transcript, agentPrompt)),
             tools: TOOL_REGISTRY.specs,
             // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
-            // write even the user-facing final_answer text as JSON.)
-            tool_choice: "required",
+            // write even the user-facing final_answer text as JSON.) Anthropic models via OpenRouter
+            // reject a forced tool_choice ("required" or a named tool) with a 400, so the strong role
+            // gets "auto"; a reply without a tool call is then fed back as a mistake, like any other.
+            tool_choice: role === "agent_strong" ? "auto" : "required",
             // Several calls in one reply run as a batch (PLAN.md 2.5, batch.ts).
             parallel_tool_calls: true,
         });
@@ -608,11 +618,27 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         note?: string;
         /** DOM mode's text snapshot of the page, sent instead of a screenshot. */
         domText?: string;
+        /** Downscaled greyscale copy of the raw screenshot (no labels), for loop detection (loopDetector.ts). */
+        thumb?: Thumb;
     };
 
     // ---- Safety (PLAN.md 1.2): masking, sensitive-page detection, approval gate (approvalGate.ts) ----
 
-    const gate = createApprovalGate({ approvals, emit, getSurface: getAgentSurface, throwIfStopped });
+    const rawGate = createApprovalGate({ approvals, emit, getSurface: getAgentSurface, throwIfStopped });
+    /** Time spent in `fn` is time the user had (an approval card, a takeover): kept out of the run's time budget. */
+    async function userTime<T>(fn: () => Promise<T>): Promise<T> {
+        const started = Date.now();
+        try {
+            return await fn();
+        } finally {
+            runState.userWaitMs += Date.now() - started;
+        }
+    }
+    const gate: typeof rawGate = {
+        ...rawGate,
+        check: cmd => userTime(() => rawGate.check(cmd)),
+        requestTakeover: (reason, source) => userTime(() => rawGate.requestTakeover(reason, source)),
+    };
     const assessPageSafety = (surface: ActiveSurface, labels: LabelMap): Promise<PageSafety> => gate.assessPageSafety(surface, labels);
 
     // ---- Page actions (executor.ts): the approval gate runs inside `execute`, the single execution point ----
@@ -796,7 +822,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             fsPromises.writeFile(savePath, Buffer.from(imgData, "base64")).catch((error) => console.warn("Debug screenshot write failed:", error));
         }
 
-        return { base64: processedBase64, w, h, winW, winH, elements };
+        // Taken from the capture before masking and labels: it never leaves the main process.
+        const thumb = await screenshotThumb(capturedBase64);
+        return { base64: processedBase64, w, h, winW, winH, elements, thumb };
     }
 
     /** Labels from this agent's latest screenshot. */
@@ -886,21 +914,21 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     let agentRunning = false;
 
     /**
-     * Step budget per run, in model turns (PLAN.md 2.5): one agent call = one turn, however
-     * many tool calls its reply carries. A turn interrupted by Pause before its reply arrived
-     * doesn't count. Resume starts a fresh budget.
+     * Step budget per run, in model turns (PLAN.md 2.5): one model call = one turn (agent or
+     * agent_strong), however many tool calls its reply carries. A turn interrupted by Pause before
+     * its reply arrived doesn't count. Resume starts a fresh budget. When it runs out while the
+     * agent is still making progress, it is extended (loopDetector.ts shouldExtendBudget, PLAN.md 2.8).
      */
     const MAX_TURNS_PER_TASK = 40;
+    /** Time budget per run; time the user had (approval cards, takeovers) and pauses don't count. Extended with the turn budget. */
     const MAX_TASK_DURATION_MS = 5 * 60 * 1000;
     /** Unusable model replies in a row (no tool call, bad JSON, unknown tool) before the run fails. */
     const MAX_CONSECUTIVE_MISTAKES = 3;
-    /**
-     * Repetition backstop (2.8 replaces it in step 4f): each detected repeat adds a hedged nudge
-     * to the transcript; after this many, the run stops (resumable). No model call.
-     */
-    const MAX_LOOP_NUDGES = 3;
-    /** Turns after a nudge before the repetition check may fire again, so the agent gets a real chance to change course. */
-    const LOOP_NUDGE_COOLDOWN_TURNS = 4;
+    /** Loop escalation (PLAN.md 2.8): turns the stronger model takes per escalation, and escalations per run. */
+    const STRONG_TURNS = 3;
+    const MAX_STRONG_EPISODES = 2;
+    /** DOM mutations during a turn's actions from which "looks the same" becomes "unknown" (loop detection fails open). */
+    const LOOP_MUTATION_MIN = 1;
 
     /** Per-run counters. */
     type RunState = {
@@ -910,15 +938,35 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         verifierRejections: number;
         /** Largest checklist written during the run (the verifier's trigger). */
         maxChecklistItems: number;
-        /** This run's tool calls, for the repetition check only (the model sees the transcript). */
-        actionLog: PastAction[];
-        loopNudges: number;
-        nudgeCooldown: number;
+        /** Budget: current limits, extensions used, checklist items done when the current stretch began. */
+        turnLimit: number;
+        timeLimitMs: number;
+        extensions: number;
+        checklistDoneAtStretch: number;
+        /** Time the user had (approval cards, takeovers) and time paused: not counted against timeLimitMs. */
+        userWaitMs: number;
+        pausedMs: number;
+        /** Loop detection (loopDetector.ts). */
+        loop: LoopDetector;
+        /** The last turn that ran page actions, waiting for the next observation to be judged. */
+        pendingTurn: { before: PageFingerprint; actions: string[]; mutated: boolean } | null;
+        /** Turns left for the stronger model, escalations so far, and whether it is on now. */
+        strongTurnsLeft: number;
+        strongEpisodes: number;
+        strongActive: boolean;
+        /** Times loop detection has asked the user for help this run. */
+        stuckTakeovers: number;
     };
+    const checklistDone = () => transcript.checklist.filter(i => i.done).length;
     const newRunState = (): RunState => ({
-        turnCount: 0, startedAt: Date.now(), consecutiveMistakes: 0, verifierRejections: 0,
-        maxChecklistItems: 0, actionLog: [], loopNudges: 0, nudgeCooldown: 0,
+        turnCount: 0, startedAt: Date.now(), consecutiveMistakes: 0, verifierRejections: 0, maxChecklistItems: 0,
+        turnLimit: MAX_TURNS_PER_TASK, timeLimitMs: MAX_TASK_DURATION_MS, extensions: 0, checklistDoneAtStretch: checklistDone(),
+        userWaitMs: 0, pausedMs: 0,
+        loop: createLoopDetector(), pendingTurn: null,
+        strongTurnsLeft: 0, strongEpisodes: 0, strongActive: false, stuckTakeovers: 0,
     });
+    /** Whether the page changed during the current turn's actions (DOM mutations, navigation, another tab). */
+    let turnMutated = false;
     let runState: RunState = newRunState();
     /** How the last run ended, for the notice a Resume adds. */
     let lastEnd: AgentRunStatus | null = null;
@@ -944,9 +992,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     /** Pauses the loop until unpaused or stopped. Returns true if the agent was stopped. */
     async function waitIfPaused(): Promise<boolean> {
+        const started = Date.now();
         while (agentPaused && !agentStopped) {
             await new Promise(resolve => setTimeout(resolve, 200));
         }
+        runState.pausedMs += Date.now() - started;
         return agentStopped;
     }
 
@@ -1006,75 +1056,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    /** One entry per tool call (PLAN.md 2.5), in order: the run's action log, read only by the repetition check. */
+    /** One tool call (PLAN.md 2.5) as it ran: what loop detection keys a turn's actions by (loopDetector.ts actionKey). */
     type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string };
-
-    /** Strips per-render state (checked/expanded/value/selected text/...) from an element's
-     * description so the same physical element still matches itself across renders even as
-     * it toggles, gets typed into, or shows a changing live count. */
-    function stableElementKey(description: string): string {
-        return description
-            .replace(/\s*value="[^"]*"/g, "")
-            .replace(/\s*selected="[^"]*"/g, "")
-            .replace(/\s*\((?:checked|expanded|selected|disabled|editable)\)/g, "")
-            .trim();
-    }
-
-    /** Same tool aimed at the same target (e.g. same element, or same click coordinates in
-     * grid mode) counts as a repeat regardless of how the model phrases its explanation. */
-    function actionTargetKey(action: PastAction): string | null {
-        const params = action.parameters || {};
-        // Labels are re-numbered every screenshot, so key label actions by the element itself.
-        if (typeof params.element === "string") {
-            return `${action.tool}:${stableElementKey(params.element)}`;
-        }
-        if (typeof params.x !== "undefined" && typeof params.y !== "undefined") {
-            return `${action.tool}:${params.x}:${params.y}`;
-        }
-        return null;
-    }
-
-    // Generic words that show up in almost every explanation ("click the button on the page")
-    // and would otherwise make unrelated actions look like repeats of each other.
-    const REPETITION_STOPWORDS = new Set([
-        "the", "a", "an", "to", "on", "in", "at", "of", "and", "or", "for", "with", "this",
-        "that", "is", "it", "its", "im", "i", "will", "now", "then", "click", "clicking",
-        "clicked", "button", "page", "field", "input", "element", "so", "as", "by", "from",
-        "into", "up", "down",
-    ]);
-    // How far back to look for repetition.
-    const REPETITION_WINDOW = 15;
-    // Tighter window for same-target repeats, which are the noisiest signal.
-    const TARGET_REPETITION_WINDOW = 8;
-
-    function findRepetetion(currentAction: PastAction, actionLog: PastAction[]) {
-        function getWords(text: string) {
-            return ((text || "").toLowerCase().match(/\b\w+\b/g) || []).filter(w => !REPETITION_STOPWORDS.has(w));
-        }
-        const recent = actionLog.slice(-(REPETITION_WINDOW + 1)).filter(a => a !== currentAction);
-        const currentKey = actionTargetKey(currentAction);
-        if (currentKey !== null) {
-            // A stable target identity is the reliable signal — trust it alone, since mixing
-            // in text overlap would flag unrelated actions just for sharing common wording.
-            // Only look at the last few actions: board games, grids and calendars legitimately
-            // revisit the same target over a longer stretch while making real progress.
-            return recent.slice(-TARGET_REPETITION_WINDOW).filter(action => actionTargetKey(action) === currentKey).length;
-        }
-        // No stable target available (type/keypress/navigate/wait/unlabeled scroll): fall back
-        // to a stricter text-overlap check so generic phrasing alone doesn't count as a repeat.
-        const currentWords = new Set(getWords(currentAction.explanation));
-        if (currentWords.size === 0) return 0;
-        let repeatCount = 0;
-        for (const action of recent) {
-            const actionWords = new Set(getWords(action.explanation));
-            const commonWords = new Set([...currentWords].filter(word => actionWords.has(word)));
-            const overlapRatio = commonWords.size / currentWords.size;
-            if (commonWords.size >= 3 && overlapRatio >= 0.6) {
-                repeatCount++;
-            }
-        }
-        return repeatCount;
-    }
 
     // ---- One model turn's tool calls (PLAN.md 2.5): run as a batch under batch.ts's rules ----
 
@@ -1102,23 +1085,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         };
     }
 
-    /** The past-actions entry of a call that wasn't run. */
-    function notRunAction(c: TurnCall, reason: string): PastAction {
-        const p = c.parsed;
-        if (p.status === "mistake") return { tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: reason };
-        const { note: _note, ...parameters } = p.args;
-        const explanation = typeof p.args.explanation === "string" && p.args.explanation ? p.args.explanation : "No explanation provided.";
-        return { tool: p.tool.name, parameters, explanation, result: reason };
-    }
-
     /**
      * Runs one call of a batch (never an end call: the loop honours those). `record` gets the
-     * call's past-actions entry; `isPageAction` marks page actions that ran (for the loop check).
+     * call's past-actions entry (loop detection keys the turn's actions by it).
      */
-    async function runTurnCall(c: TurnCall, record: (action: PastAction, isPageAction: boolean) => void): Promise<BatchCallOutcome> {
+    async function runTurnCall(c: TurnCall, record: (action: PastAction) => void): Promise<BatchCallOutcome> {
         const p = c.parsed;
         if (p.status === "mistake") {
-            record({ tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: p.message }, false);
+            record({ tool: p.toolName ?? "(none)", parameters: {}, explanation: "Invalid step.", result: p.message });
             return { result: p.message, failed: true, pageChange: null };
         }
         const toolName = p.tool.name;
@@ -1141,7 +1115,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             // as its result; not counted as a mistake, but it stops the batch.
             console.warn(`[Agent] ${p.message}`);
             const result = withNoteFailure(p.message);
-            record({ tool: toolName, parameters: actionArgs, explanation: givenExplanation || "No explanation provided.", result }, false);
+            record({ tool: toolName, parameters: actionArgs, explanation: givenExplanation || "No explanation provided.", result });
             return { result, failed: true, pageChange: null };
         }
         const { call } = p;
@@ -1154,7 +1128,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             console.log(`[Agent] ${toolName}: ${outcome.result}`);
             const explanation = givenExplanation || outcome.explanation;
             const result = withNoteFailure(outcome.result);
-            record({ tool: toolName, parameters: outcome.parameters, explanation, result }, false);
+            record({ tool: toolName, parameters: outcome.parameters, explanation, result });
             if (outcome.announce) emit("agent:action", explanation);
             const failed = isFailureResult(outcome.result);
             // The user had the page to themselves: whatever comes next was planned for the old page.
@@ -1167,7 +1141,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     /** Runs one page action (approval gate inside the executor), lets the page settle and measures whether it changed. */
     async function runActionCall(
         cmd: ActionCommand, toolName: string, actionArgs: Record<string, unknown>, explanation: string,
-        noteFailure: string | undefined, record: (action: PastAction, isPageAction: boolean) => void,
+        noteFailure: string | undefined, record: (action: PastAction) => void,
     ): Promise<BatchCallOutcome> {
         throwIfStopped();
         console.log("Executing command:", cmd);
@@ -1248,7 +1222,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             parameters: element ? { ...actionArgs, element } : actionArgs,
             explanation,
             ...(resultText ? { result: resultText } : {}),
-        }, executed.ran);
+        });
         if (!executed.ran) {
             // Held back by the approval gate, or denied by the user: nothing happened on the page.
             return { result: actionResult ?? "not run", failed: true, pageChange: null };
@@ -1258,7 +1232,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         // Let the page settle before the next call (or the next observation), then see whether
         // it changed enough that the rest of the batch was planned against a stale page.
         await waitForPageToSettle(actionEndedAt);
-        const pageChange = detectPageChange(before, await readPageState());
+        const after = await readPageState();
+        const pageChange = detectPageChange(before, after);
+        // Loop detection's second signal: anything at all changed (a colour, a style) counts.
+        if (detectPageChange(before, after, LOOP_MUTATION_MIN)) turnMutated = true;
         if (pageChange) console.log(`[Agent] ${toolName}: ${pageChange}`);
         // Labels are renumbered every step, so the result names the element the action hit.
         const shown = element ? `${resultText || "done"} (element: ${element.length > 150 ? `${element.slice(0, 149)}…` : element})` : resultText || "done";
@@ -1291,7 +1268,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     /** The notice a Resume adds, by how the run ended. */
     function resumeNotice(): string {
         const why = lastEnd === "budget" ? "after using up its step budget"
-            : lastEnd === "stuck" ? "because it seemed stuck repeating the same action; try a different approach"
+            : lastEnd === "stuck" ? "because it seemed stuck: its recent actions didn't seem to change the page; try a different approach"
             : `because of an error${lastError ? ` (${clipText(lastError, 200)})` : ""}`;
         return `The run stopped ${why}, and the user pressed Resume. Continue the task from where you left off. Look at the page first: it may have changed, and an interrupted action may or may not have happened.`;
     }
@@ -1374,6 +1351,70 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return result;
     }
 
+    // ---- Loop detection and escalation (PLAN.md 2.8, loopDetector.ts) ----
+
+    /**
+     * The page state an observation shows, from what the agent receives anyway (no extra page script):
+     * its tab and URL plus the text snapshot, or in screenshot mode the element list and a thumbnail
+     * of the raw screenshot.
+     */
+    function observationFingerprint(r: ScreenshotResult, url: string | undefined, openTabs: AgentTabInfo[]): PageFingerprint {
+        const own = openTabs.find(t => t.isAgentTab);
+        const where = `${own?.id ?? "?"} ${url ?? own?.url ?? "(no page)"}`;
+        const elementList = formatElementList(r.elements);
+        const note = r.note ?? "";
+        if (r.base64) return fingerprint(where, "visual", `${note}\n${elementList}`, elementList, r.thumb);
+        return fingerprint(where, "dom", `${note}\n${r.domText ?? elementList}`, elementList);
+    }
+
+    /** Back to the regular model after the stronger one's turns; the sidebar says so. */
+    function endStrongEpisode(state: RunState): void {
+        if (!state.strongActive) return;
+        state.strongActive = false;
+        state.strongTurnsLeft = 0;
+        console.log("[Agent] Loop escalation: back to the regular model.");
+        emit("agent:action", "Switching back to the regular model.");
+    }
+
+    /**
+     * Acts on a loop-detection stage (no model call of its own):
+     * - nudge: a hedged notice in the transcript ("seem": the check can be wrong);
+     * - strong: the stronger model takes the next STRONG_TURNS turns on the same transcript, with a
+     *   fresh screenshot (the caller takes it), at most MAX_STRONG_EPISODES times per run;
+     * - stop: asks the user through the takeover card ("Done, continue"); the second time in a run,
+     *   the run ends as stuck (resumable).
+     * Returns what the loop does next.
+     */
+    async function escalate(state: RunState, verdict: LoopVerdict, actions: string[]): Promise<"go_on" | "strong" | "observe_again" | "stuck"> {
+        const what = clipText(actions.join(" + "), 160);
+        console.log(`[Agent] Loop escalation: ${verdict.stage} after ${verdict.streak} repeats (${what}).`);
+        if (verdict.stage === "nudge" || (verdict.stage === "strong" && state.strongEpisodes >= MAX_STRONG_EPISODES)) {
+            appendUserNote(transcript, "notice", `Your last ${verdict.streak} actions SEEM to have had no effect: the page looked the same afterwards, or you came back the same way to a page you had already been on (latest: ${what}). This check can be wrong (pages that change only visually, or keep changing on their own), but if nothing is happening, try something different: another element, the keyboard, navigating directly, or view "screenshot_once" to see what is going on.`);
+            changed();
+            emit("agent:action", "My last few actions seem to have had no effect; trying something different.");
+            return "go_on";
+        }
+        if (verdict.stage === "strong") {
+            state.strongEpisodes++;
+            state.strongTurnsLeft = STRONG_TURNS;
+            state.strongActive = true;
+            appendUserNote(transcript, "notice", `Your recent actions still SEEM to have had no effect (${verdict.streak} repeats; latest: ${what}). This step includes a fresh screenshot: look at it closely, work out why the page isn't responding, and take a clearly different approach. If the task can't be done this way, say why in your final answer.`);
+            changed();
+            emit("agent:action", "My last actions seem to have had no effect, so a stronger model is taking over for a few steps.");
+            return "strong";
+        }
+        // stop
+        endStrongEpisode(state);
+        if (state.stuckTakeovers > 0) return "stuck";
+        state.stuckTakeovers++;
+        const result = await gate.requestTakeover(`I seem to be stuck: my last ${STOP_AT} tries didn't seem to change the page. Please do the step I'm stuck on in my tab (or check what is wrong), then click Done and I'll carry on.`, "stuck");
+        if (isFailureResult(result)) return "stuck";
+        state.loop.resetStreak();
+        appendUserNote(transcript, "notice", `Your recent actions seemed to have no effect, so the user was asked to help. Result: ${result}`);
+        changed();
+        return "observe_again";
+    }
+
     async function runLoop(): Promise<AgentRunResult> {
         const stopped = (): AgentRunResult => ({ answer: "", status: "stopped", resumable: false });
         const state = runState;
@@ -1382,16 +1423,34 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 if (agentStopped) return stopped();
                 if (await waitIfPaused()) return stopped();
 
-                if (state.turnCount >= MAX_TURNS_PER_TASK || Date.now() - state.startedAt > MAX_TASK_DURATION_MS) {
-                    console.error(`[Agent] Step/time budget used up after ${state.turnCount} turns.`);
-                    emit("agent:warn", `The agent stopped after ${state.turnCount} steps without finishing. Press Resume to let it continue.`);
-                    return { answer: "", status: "budget", resumable: true };
+                const activeMs = Date.now() - state.startedAt - state.userWaitMs - state.pausedMs;
+                if (state.turnCount >= state.turnLimit || activeMs > state.timeLimitMs) {
+                    // Out of budget: carry on for a while if the agent is still getting somewhere (PLAN.md 2.8).
+                    const decision = shouldExtendBudget({
+                        extensionsUsed: state.extensions,
+                        checklistDoneAtStretchStart: state.checklistDoneAtStretch,
+                        checklistDoneNow: checklistDone(),
+                        recentProductive: state.loop.productiveTurns(PROGRESS_WINDOW),
+                        streak: state.loop.streak(),
+                    });
+                    if (!decision.extend) {
+                        console.error(`[Agent] Step/time budget used up after ${state.turnCount} turns (${Math.round(activeMs / 1000)}s); not extended: ${decision.why}.`);
+                        emit("agent:warn", `The agent stopped after ${state.turnCount} steps without finishing. Press Resume to let it continue.`);
+                        return { answer: "", status: "budget", resumable: true };
+                    }
+                    state.extensions++;
+                    state.turnLimit = state.turnCount + BUDGET_EXTENSION_TURNS;
+                    state.timeLimitMs = activeMs + BUDGET_EXTENSION_MS;
+                    state.checklistDoneAtStretch = checklistDone();
+                    console.log(`[Agent] Budget extended (${state.extensions}): ${decision.why}.`);
+                    emit("agent:action", `Still making progress, so I'm taking up to ${BUDGET_EXTENSION_TURNS} more steps.`);
                 }
                 throwIfStopped();
                 await compactIfLong();
 
-                // DOM mode sends a text snapshot; a screenshot only in visual mode or when the agent asked for one.
-                const wantsImage = TARGETING_MODE !== "labels" || observationMode === "visual" || screenshotNextCall;
+                // DOM mode sends a text snapshot; a screenshot only in visual mode, when the agent asked
+                // for one, or for the stronger model's turns (loop escalation).
+                const wantsImage = TARGETING_MODE !== "labels" || observationMode === "visual" || screenshotNextCall || state.strongTurnsLeft > 0;
                 const observe = wantsImage ? takeScreenshot : takeDomSnapshot;
                 let screenshotResult = await observe();
                 if (!screenshotResult) {
@@ -1403,13 +1462,43 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 if (!screenshotResult) {
                     throw new Error("Failed to observe the page after all retries.");
                 }
-                const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote, domText } = screenshotResult;
                 throwIfStopped();
 
                 const activeSurface = await getAgentSurface();
                 const currentUrl = activeSurface?.kind === "webview" ? activeSurface.wc.getURL() : undefined;
                 const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
                 trackOwnTab(openTabs);
+
+                // Loop detection (PLAN.md 2.8): judge the last turn that acted on the page against this observation.
+                let pageNow = observationFingerprint(screenshotResult, currentUrl, openTabs);
+                const pending = state.pendingTurn;
+                state.pendingTurn = null;
+                const verdict = pending ? state.loop.record({ ...pending, after: pageNow }) : null;
+                if (pending && verdict) {
+                    console.log(`[Agent] Loop check: ${verdict.kind}${verdict.repeat ? " (repeat)" : ""}, streak ${verdict.streak}, mutated=${pending.mutated}: ${clipText(pending.actions.join(" + "), 200)}`);
+                }
+                // The stronger model hands back after its turns, or as soon as one of them got somewhere.
+                if (state.strongActive && (state.strongTurnsLeft === 0 || verdict?.kind === "productive")) {
+                    endStrongEpisode(state);
+                }
+                if (verdict?.stage) {
+                    const outcome = await escalate(state, verdict, pending!.actions);
+                    if (outcome === "stuck") {
+                        emit("agent:warn", "The agent seems stuck: its recent actions didn't seem to change the page. Press Resume to let it try again, or send a message telling it what to do differently.");
+                        return { answer: "", status: "stuck", resumable: true };
+                    }
+                    if (outcome === "observe_again") continue; // The user had the page: look again before the next turn.
+                    if (outcome === "strong" && !screenshotResult.base64) {
+                        // The stronger model gets a fresh screenshot with its first turn.
+                        const shot = await takeScreenshot();
+                        throwIfStopped();
+                        if (shot) {
+                            screenshotResult = shot;
+                            pageNow = observationFingerprint(shot, currentUrl, openTabs);
+                        }
+                    }
+                }
+                const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote, domText } = screenshotResult;
                 const scrollPosition = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
                 // Watch the page from the observation on, so the batch's page-change check
                 // (batch.ts) compares against a page whose backlog of changes was already counted.
@@ -1421,11 +1510,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 }), observationPlaceholder(currentUrl), screenshot || undefined);
                 changed();
 
-                const response = await callModel();
+                const role: AgentRole = state.strongTurnsLeft > 0 ? "agent_strong" : "agent";
+                const response = await callModel(role);
                 pageTextNextCall = "";
                 screenshotNextCall = false;
                 throwIfStopped();
                 state.turnCount++;
+                if (role === "agent_strong") state.strongTurnsLeft--;
 
                 const toolCalls = uniqueCallIds(transcript, response.toolCalls);
                 appendAssistant(transcript, response.reply || (toolCalls.length > 0 ? "" : "(empty reply)"), toolCalls, response.reasoningDetails);
@@ -1455,7 +1546,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                 // result goes into the transcript as soon as it is decided (a native `tool` message
                 // with its call id), so a Pause or an error mid-batch keeps what already happened.
                 const recorded = new Map<number, PastAction>();
-                let lastPageAction: PastAction | undefined;
+                // The page actions this turn ran or tried (failed and denied ones too), for loop detection.
+                const turnActions: string[] = [];
+                turnMutated = false;
                 const batch = await runBatch(turnCalls, {
                     classify: classifyTurnCall,
                     name: c => turnCallToolName(c) ?? "an invalid call",
@@ -1464,21 +1557,21 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                             transcript.runningCallId = c.id;
                             changed();
                         }
-                        return runTurnCall(c, (action, isPageAction) => {
-                            recorded.set(index, action);
-                            if (isPageAction) lastPageAction = action;
-                        });
+                        return runTurnCall(c, action => recorded.set(index, action));
                     },
                     onEntry: entry => {
                         if (entry.status === "end") return;
-                        const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
-                        state.actionLog.push(action); // The same object: the loop check looks for it by identity.
+                        const action = recorded.get(entry.index);
+                        if (action && entry.status !== "not_run" && entry.call.parsed.status !== "mistake" && classifyTurnCall(entry.call) === "page") {
+                            turnActions.push(actionKey(action.tool, action.parameters));
+                        }
                         if (entry.call.id) appendToolResult(transcript, entry.call.id, turnCallToolName(entry.call) ?? "unknown", entry.result);
                         else appendUserNote(transcript, "notice", entry.result); // No tool call to answer.
                         changed();
                     },
                 });
                 throwIfStopped();
+                state.pendingTurn = turnActions.length > 0 ? { before: pageNow, actions: turnActions, mutated: turnMutated } : null;
                 if (batch.failed || batch.pageChange) {
                     const skipped = batch.entries.filter(e => e.status === "not_run").length;
                     if (skipped > 0) console.log(`[Agent] Batch stopped (${batch.pageChange ?? "a call failed"}); ${skipped} call(s) not run.`);
@@ -1518,29 +1611,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
                     changed();
                     emit("agent:warn", cmd.message || "Agent returned a warning.");
                     return { answer: "", status: "warned", resumable: false };
-                }
-
-                // Repetition backstop, once per turn, on the last page action that ran (meta tools and
-                // skipped calls don't count). The page has already settled after it.
-                if (!lastPageAction) continue;
-                if (state.nudgeCooldown > 0) {
-                    state.nudgeCooldown--;
-                    continue;
-                }
-                const repeated: PastAction = lastPageAction;
-                const repetitionCount = findRepetetion(repeated, state.actionLog);
-                if (repetitionCount > 2) {
-                    state.loopNudges++;
-                    console.log(`[Agent] Same action ${repetitionCount + 1} times (nudge ${state.loopNudges}/${MAX_LOOP_NUDGES}):`, repeated.tool, repeated.parameters);
-                    if (state.loopNudges > MAX_LOOP_NUDGES) {
-                        emit("agent:warn", "The agent seems stuck: it kept repeating the same action. Press Resume to let it try again, or send a message telling it what to do differently.");
-                        return { answer: "", status: "stuck", resumable: true };
-                    }
-                    const target = typeof repeated.parameters.element === "string" ? ` on ${clipText(repeated.parameters.element, 100)}` : "";
-                    appendUserNote(transcript, "notice", `Your last actions seem to repeat the same thing (${repeated.tool}${target}, ${repetitionCount + 1} times). If it isn't having the effect you want, try something different: another element, the keyboard, navigating directly, or view "screenshot_once" to see what is going on.`);
-                    changed();
-                    emit("agent:action", "Noticed repeated actions; trying a different approach.");
-                    state.nudgeCooldown = LOOP_NUDGE_COOLDOWN_TURNS;
                 }
             } catch (error) {
                 if (error instanceof AgentPausedError) {
