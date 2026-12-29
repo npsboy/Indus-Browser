@@ -55,10 +55,6 @@ export function setAddressBarValue(value: string) {
   useOmniboxStore.setState({ value });
 }
 
-export function clearSuggestions() {
-  useOmniboxStore.setState({ suggestions: [], selectedSuggestion: -1 });
-}
-
 export function focusAddressBar(selectAll: boolean) {
   const input = addressInput;
   if (!input) return;
