@@ -286,7 +286,7 @@ export function formatChecklist(items: readonly ChecklistItem[]): string {
 }
 
 /** Turns without a checklist update after which the page view reminds the agent to keep it current. */
-export const CHECKLIST_NUDGE_AFTER_TURNS = 3;
+export const CHECKLIST_NUDGE_AFTER_TURNS = 5;
 
 /**
  * A short reminder for the newest page view when the agent has a checklist with open items but has

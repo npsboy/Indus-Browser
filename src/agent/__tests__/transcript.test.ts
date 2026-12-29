@@ -263,8 +263,8 @@ test("the agent request body carries the native transcript and reads back calls 
 
 test("checklistNudge: only for a checklist with open items that has gone unupdated for a few turns", () => {
     const open = [{ text: "a", done: true }, { text: "b", done: false }];
-    assert.equal(checklistNudge(open, 2), "");
-    assert.match(checklistNudge(open, 3), /haven't updated your checklist for 3 steps/);
+    assert.equal(checklistNudge(open, 4), "");
+    assert.match(checklistNudge(open, 5), /haven't updated your checklist for 5 steps/);
     assert.equal(checklistNudge([], 9), "");
     assert.equal(checklistNudge([{ text: "a", done: true }], 9), "");
 });
