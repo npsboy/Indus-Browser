@@ -13,7 +13,6 @@ import NewTabPage from "./pages/NewTabPage";
 import ChatPage from "./pages/ChatPage";
 import { useLoadingText } from "./hooks/useLoadingText";
 import { useImageAttachment } from "./hooks/useImageAttachment";
-import { useTaskSuggestion } from "./hooks/useTaskSuggestion";
 import HistoryPage, { type HistoryEntry } from "./pages/HistoryPage";
 import CookiesPage from "./pages/CookiesPage";
 import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/ContextMenu";
@@ -29,7 +28,8 @@ const COOKIES_URL = "indus://cookies";
 const SETTINGS_URL = "indus://settings";
 const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
 
-// Auto mode asks Jev whether each message is a browser task (run the agent) or chat (reply).
+// Auto: the chat model answers each message, or hands it to the agent (its run_browser_task tool).
+// Chat offers the same tool; a chat that hands over a task goes back to chat when the run ends.
 type AssistantMode = 'agent' | 'chat' | 'auto';
 const ASSISTANT_MODE_LABELS: Record<AssistantMode, string> = { auto: 'Auto', agent: 'Agent', chat: 'Chat' };
 const DEVTOOLS_WIDTH_STORAGE_KEY = "indus-browser.devtools-width.v1";
@@ -1036,7 +1036,6 @@ function App() {
   const [assistantMode, setAssistantMode] = useState<AssistantMode>('agent');
   // Chat replies being written, by conversation.
   const [chatStreams, setChatStreams] = useState<Record<string, string>>({});
-  const taskSuggestion = useTaskSuggestion();
 
   // Every conversation's summary (the session list), by id.
   const [sessionSummaries, setSessionSummaries] = useState<Record<string, SessionSummary>>({});
@@ -1085,7 +1084,6 @@ function App() {
     setToggledNotices(new Set());
     setExpandedAgentGroups(new Set());
     setChatApproval(null);
-    taskSuggestion.clear();
   }
 
   function startNewSidebarSession() {
@@ -1523,7 +1521,6 @@ function App() {
     // The agent drives the regular window; main ignores requests from incognito ones.
     if (IS_INCOGNITO) return;
     const sessionId = currentSessionIdRef.current;
-    taskSuggestion.clear();
     setShowAssistant(true);
     setShowSessionHistory(false);
     // Auto mode already runs tasks itself, so it stays in Auto; a chat continues as an agent
@@ -1577,7 +1574,6 @@ function App() {
     }
     const attachedImage = toAgent ? null : imageAttachment.pendingImage;
     if (!toAgent) imageAttachment.clear();
-    taskSuggestion.clear();
     const result = await window.api?.sessions.send({
       sessionId,
       text,
@@ -1590,7 +1586,6 @@ function App() {
       if (sessionId === currentSessionIdRef.current) setChatInput(prev => prev || text);
       return;
     }
-    if (assistantMode === 'chat') taskSuggestion.suggest(text);
   }
 
   // Stop / pause / resume act on the open conversation's agent only.
@@ -3789,18 +3784,6 @@ function App() {
                   <span className="chat-bubble chat-bubble-reply chat-bubble-loading">{chatLoadingText}</span>
                 </div>
               )}
-              {taskSuggestion.pendingTaskSuggestion && (
-                <div className="task-suggestion-banner">
-                  <span>This looks like a task.</span>
-                  <button
-                    type="button"
-                    className="task-suggestion-button"
-                    onClick={() => startAgentRun(taskSuggestion.pendingTaskSuggestion!)}
-                  >
-                    Switch to Agent
-                  </button>
-                </div>
-              )}
               <div ref={chatEndRef} />
             </div>
             )}
@@ -3946,7 +3929,7 @@ function App() {
                         <div
                           key={mode}
                           className="assistant-mode-item"
-                          title={mode === 'auto' ? 'Decides for each message whether to chat or run the agent' : undefined}
+                          title={mode === 'auto' ? 'Chat that hands browser tasks to the agent, then comes back' : undefined}
                           onClick={() => { changeAssistantMode(mode); setShowAssistantMenu(false); }}
                         >
                           {ASSISTANT_MODE_LABELS[mode]}

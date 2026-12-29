@@ -765,7 +765,9 @@ ipcMain.on('chat:approval-response', (_event, requestId: string, id: string, dec
 
 /**
  * Streams a chat reply for the full-page Chat tab (chatStream.ts runs the model and its
- * tools). Only text is streamed to the UI. The sidebar's conversations use runSessionChat.
+ * tools). Only text is streamed to the UI. A run_browser_task call is passed to the tab
+ * (`chat-stream-task-<id>`), which hands it to the sidebar's agent; the reply ends there.
+ * The sidebar's own conversations use runSessionChat.
  */
 ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const chunkChannel = `chat-stream-chunk-${requestId}`;
@@ -776,7 +778,10 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     };
 
     const activeTab = parseChatActiveTab(payload?.activeTab);
-    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab) : [];
+    const incognito = !!configFor(sender)?.incognito;
+    // The agent drives the regular window only.
+    const browserTask = payload?.browserTask === true && !incognito;
+    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab, { browserTask }) : [];
     const approvals = new Map<string, (decision: ApprovalDecision) => void>();
     pendingChatApprovals.set(requestId, approvals);
     const denyAll = () => { for (const answer of [...approvals.values()]) answer("deny"); };
@@ -784,8 +789,14 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const ctx: ChatToolContext = {
         shell: sender,
         activeTab,
-        incognito: !!configFor(sender)?.incognito,
+        incognito,
         mode: getApprovalMode(),
+        ...(browserTask ? {
+            startBrowserTask: (task: string) => {
+                send(`chat-stream-task-${requestId}`, task);
+                return "The browser agent has started on this task in the sidebar and will report back there.";
+            },
+        } : {}),
         requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
             if (sender.isDestroyed()) return resolve("deny");
             approvals.set(request.id, (decision) => {
@@ -819,9 +830,10 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
 
 // The backend's `decider` role is Jev, a structured decision model (not an
 // LLM): it takes state + typed questions and returns typed answers with
-// probabilities, never prose. So it can't write a chat title.
+// probabilities, never prose. It routes the New Tab search box between web search
+// and chat; whether a chat message is a browser task is the chat model's own call
+// (run_browser_task, chatBrowserTask.ts).
 const ROUTING_QUESTION = JSON.parse(readFileSync(path.join(__dirname, "agent/prompts/jev/routing-question.json"), "utf-8"));
-const IS_TASK_QUESTION = JSON.parse(readFileSync(path.join(__dirname, "agent/prompts/jev/is-task-question.json"), "utf-8"));
 
 async function askJev(state: Record<string, unknown>, questions: Record<string, unknown>): Promise<{ error: boolean; status?: number; text?: string; answers?: any }> {
     try {
@@ -869,24 +881,6 @@ async function generateSessionTitle(text: string): Promise<string | null> {
         return null;
     }
 }
-
-/** Jev's guess whether a chat message asks for a browser task (best effort: false on any failure). */
-async function isBrowserTask(text: string): Promise<boolean> {
-    try {
-        const result = await Promise.race([
-            askJev({ chat_message: text }, { is_task: IS_TASK_QUESTION }),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
-        ]);
-        const p = result && !result.error ? result.answers?.is_task?.noul : undefined;
-        return typeof p === "number" && p >= 0.5;
-    } catch {
-        return false;
-    }
-}
-
-ipcMain.handle('classify-chat-input', async (_event, text: string) => {
-    return { error: false, data: { isTask: await isBrowserTask(String(text)) } };
-});
 
 // ---- Agents -------------------------------------------------------------------
 // One agent per sidebar conversation. Each has its own runtime and its own tab, so
@@ -1253,11 +1247,11 @@ function startSessionAgent(sessionId: string, text: string, chatContext: ChatTur
  * this conversation's own chat turns since the agent last ran are passed along. A Chat
  * conversation becomes an agent one for the run and goes back to chat when it ends.
  */
-function handOffToAgent(sessionId: string, task: string, fromChatTab?: ChatTurn[]) {
+function handOffToAgent(sessionId: string, task: string, fromChatTab?: ChatTurn[], ownTurns?: ChatTurn[]) {
     const info = sessionStore.info(sessionId);
     if (!info) return;
     const before = sessionStore.messages(sessionId);
-    const chatContext = withoutRepeatedTask(fromChatTab ?? chatTurnsSinceAgent(before), task);
+    const chatContext = withoutRepeatedTask(fromChatTab ?? ownTurns ?? chatTurnsSinceAgent(before), task);
     sessionStore.appendMessages(sessionId, ...(fromChatTab ? [{ role: "user" as const, text: task }] : []), { role: "mode", text: "agent" });
     if (info.mode === "chat") sessionStore.update(sessionId, { mode: "agent", handedOff: true });
     startSessionAgent(sessionId, task, chatContext);
@@ -1320,7 +1314,7 @@ ipcMain.handle("sessions:send", async (event, request: { sessionId?: unknown; te
     return { error: false };
 });
 
-// A task handed over from the full-page Chat tab (or the "Switch to Agent" suggestion).
+// A task handed over from the full-page Chat tab (its chat model called run_browser_task).
 ipcMain.handle("sessions:run-task", (event, request: { sessionId?: unknown; text?: unknown; mode?: unknown; chatContext?: unknown }) => {
     const config = configFor(event.sender);
     const sessionId = request?.sessionId;
@@ -1375,16 +1369,10 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
     const approvals = new Map<string, (decision: ApprovalDecision) => void>();
     sessionChatApprovals.set(sessionId, approvals);
 
-    try {
-        // Auto: Jev decides whether the message is a task for the agent. The agent can't use an
-        // attached image, so a message with one is always chat.
-        if (mode === "auto" && !incognito && !imageUrl && await isBrowserTask(text)) {
-            if (!sessionStore.has(sessionId)) return;
-            sessionStore.appendMessages(sessionId, ...routeSwitchNotice("agent", before, mode));
-            startSessionAgent(sessionId, text, chatTurnsSinceAgent(before));
-            return;
-        }
+    // Set when the chat model hands the message to the agent (run_browser_task).
+    let task: string | null = null;
 
+    try {
         const ctx: ChatToolContext = {
             shell: sender,
             activeTab,
@@ -1399,12 +1387,19 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
                 });
                 sendToSessionShells(sessionId, "sessions:chat-approval", request);
             }),
+            // The agent drives the regular window only.
+            ...(incognito ? {} : {
+                startBrowserTask: (requested: string) => {
+                    task = requested;
+                    return "The browser agent has started on this task in this conversation and will report back here.";
+                },
+            }),
         };
         const history = chatHistoryFor(sessionStore.messages(sessionId));
         const result = await streamChatReply({
             role: "conversant",
             body: chatPayload({ agentRole: "conversant", messages: history, imageUrl }, true),
-            tools: chatToolsFor(activeTab),
+            tools: chatToolsFor(activeTab, { browserTask: !incognito }),
             ctx,
             onDelta: (delta) => sendToSessionShells(sessionId, "sessions:stream", delta),
             stillWanted: () => sessionStore.has(sessionId),
@@ -1416,6 +1411,12 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
             return;
         }
         const reply = result.text.trim();
+        if (task !== null) {
+            // Whatever the model said before handing over stays a chat reply; then the agent takes over.
+            if (reply) sessionStore.appendMessages(sessionId, { role: "reply", text: reply });
+            startTaskFromChat(sessionId, task, text, mode);
+            return;
+        }
         if (reply) sessionStore.appendMessages(sessionId, ...(mode === "auto" ? routeSwitchNotice("chat", sessionStore.messages(sessionId), mode) : []), { role: "reply", text: reply });
     } catch (error) {
         if (controller.signal.aborted || !sessionStore.has(sessionId)) return;
@@ -1426,6 +1427,24 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
         if (sessionChats.get(sessionId) === controller) sessionChats.delete(sessionId);
         sendToSessionShells(sessionId, "sessions:stream", null);
         sessionStore.update(sessionId, { chatBusy: false });
+    }
+}
+
+/**
+ * The chat model called run_browser_task on the user's message `userText`. Auto stays Auto
+ * (the agent's run is marked in it); a Chat conversation is handed to the agent and goes
+ * back to chat when the run ends. The agent gets the chat turns it hasn't seen (at least
+ * the user's own message) once, plus the task as the model phrased it.
+ */
+function startTaskFromChat(sessionId: string, task: string, userText: string, mode: SessionMode) {
+    const messages = sessionStore.messages(sessionId);
+    const turns = chatTurnsSinceAgent(messages);
+    if (turns.length === 0) turns.push({ role: "user", content: userText });
+    if (mode === "auto") {
+        sessionStore.appendMessages(sessionId, ...routeSwitchNotice("agent", messages, mode));
+        startSessionAgent(sessionId, task, withoutRepeatedTask(turns, task));
+    } else {
+        handOffToAgent(sessionId, task, undefined, turns);
     }
 }
 

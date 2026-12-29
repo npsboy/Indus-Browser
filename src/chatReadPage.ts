@@ -8,6 +8,7 @@ import type { ActionApprovalRequest, ApprovalDecision } from "./agent/approvalTy
 import { assessScannedPage, maskSensitiveText, pageShareApprovalNeeded, scanPageForSensitiveData, type ApprovalMode } from "./agent/safety";
 import { AGENT_HOOKS_ACCESSOR } from "./agent/hooksKey";
 import { untrusted } from "./agent/untrusted";
+import { runBrowserTaskTool } from "./chatBrowserTask";
 
 /** The tab the user is looking at when the chat message was sent (sent by the renderer). */
 export type ChatActiveTab = { webContentsId?: number; url: string; title?: string };
@@ -20,6 +21,11 @@ export type ChatToolContext = {
     mode: ApprovalMode;
     /** Shows an Allow/Deny card in the chat and waits for the answer. */
     requestApproval: (request: ActionApprovalRequest) => Promise<ApprovalDecision>;
+    /**
+     * Hands `task` to the browser agent (run_browser_task, chatBrowserTask.ts) and returns the
+     * tool result. Missing where the agent can't run (incognito windows).
+     */
+    startBrowserTask?: (task: string) => string;
 };
 
 const MAX_PAGE_CHARS = 6000;
@@ -113,7 +119,10 @@ export const readPageTool: ChatTool<ChatToolContext> = {
     },
 };
 
-/** The chat tools offered for a request. read_page only when the request says which tab is open. */
-export function chatToolsFor(activeTab: ChatActiveTab | null): ChatTool<ChatToolContext>[] {
-    return activeTab ? [readPageTool] : [];
+/**
+ * The chat tools offered for a request. read_page only when the request says which tab is
+ * open; run_browser_task where the agent can run (`browserTask`).
+ */
+export function chatToolsFor(activeTab: ChatActiveTab | null, options: { browserTask?: boolean } = {}): ChatTool<ChatToolContext>[] {
+    return [...(activeTab ? [readPageTool] : []), ...(options.browserTask ? [runBrowserTaskTool] : [])];
 }

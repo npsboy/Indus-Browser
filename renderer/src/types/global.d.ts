@@ -142,6 +142,7 @@ declare global {
         onChunk: (delta: string) => void,
         onApproval?: (event: { requestId: string; request: ActionApprovalRequest }) => void,
         onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+        onTask?: (task: string) => void,
       ) => Promise<any>;
       respondChatApproval: (requestId: string, id: string, decision: ApprovalDecision) => void;
       onAgentApprovalRequest: (callback: (sessionId: string, request: AgentApprovalRequest) => void) => (() => void);
@@ -150,7 +151,6 @@ declare global {
       agentTakeoverDone: (sessionId: string, id: string) => void;
       getApprovalModeOverride: () => Promise<ApprovalMode | null>;
       searchRouteRequest: (text: string) => Promise<any>;
-      classifyChatInput: (text: string) => Promise<any>;
       sessions: {
         list: () => Promise<SessionSummary[]>;
         get: (sessionId: string) => Promise<SessionView | null>;

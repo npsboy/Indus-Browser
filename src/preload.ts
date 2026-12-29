@@ -237,20 +237,24 @@ type ChatApprovalEvent = { requestId: string; request: any };
 /**
  * Streams a chat reply. `onApproval` is called when a chat tool (read_page) needs the
  * user's OK; answer with respondChatApproval(requestId, request.id, decision).
- * `onApprovalCleared` says the card is no longer needed.
+ * `onApprovalCleared` says the card is no longer needed. `onTask` gets the task when the
+ * model hands one to the browser agent (run_browser_task; offered when `payload.browserTask`).
  */
 function chatStreamRequest(
     payload: any,
     onChunk: (delta: string) => void,
     onApproval?: (event: ChatApprovalEvent) => void,
     onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+    onTask?: (task: string) => void,
 ): Promise<any> {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const chunkChannel = `chat-stream-chunk-${requestId}`;
     const doneChannel = `chat-stream-done-${requestId}`;
+    const taskChannel = `chat-stream-task-${requestId}`;
 
     return new Promise((resolve) => {
         const onChunkEvent = (_event: any, delta: string) => onChunk(delta);
+        const onTaskEvent = (_event: any, task: string) => onTask?.(task);
         const onApprovalEvent = (_event: any, id: string, request: any) => {
             if (id !== requestId) return;
             // A caller with no card to show (ChatPage) can't approve anything.
@@ -263,6 +267,7 @@ function chatStreamRequest(
         const onDoneEvent = (_event: any, result: any) => {
             ipcRenderer.removeListener(chunkChannel, onChunkEvent);
             ipcRenderer.removeListener(doneChannel, onDoneEvent);
+            ipcRenderer.removeListener(taskChannel, onTaskEvent);
             ipcRenderer.removeListener("chat:approval-request", onApprovalEvent);
             ipcRenderer.removeListener("chat:approval-cleared", onClearedEvent);
             resolve(result);
@@ -270,6 +275,7 @@ function chatStreamRequest(
 
         ipcRenderer.on(chunkChannel, onChunkEvent);
         ipcRenderer.on(doneChannel, onDoneEvent);
+        ipcRenderer.on(taskChannel, onTaskEvent);
         ipcRenderer.on("chat:approval-request", onApprovalEvent);
         ipcRenderer.on("chat:approval-cleared", onClearedEvent);
         ipcRenderer.send('chat-request-stream', { requestId, payload });
@@ -345,10 +351,6 @@ function getShieldsTabState(webContentsId: number): Promise<any> {
 
 function setShieldsForSite(site: string, up: boolean): Promise<any> {
   return ipcRenderer.invoke("shields:set-site", site, up);
-}
-
-function classifyChatInput(text: string): Promise<any> {
-    return ipcRenderer.invoke('classify-chat-input', text);
 }
 
 // ---- Sidebar sessions (main owns them: src/sessionStore.ts; events listed in main.ts) ----
@@ -454,7 +456,6 @@ contextBridge.exposeInMainWorld('api', {
     agentTakeoverDone,
     getApprovalModeOverride,
     searchRouteRequest,
-    classifyChatInput,
     sessions,
     history,
 });
