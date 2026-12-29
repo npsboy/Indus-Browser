@@ -2,7 +2,7 @@
 // HTTPS upgrades, third-party cookie blocking, Global Privacy Control, WebRTC
 // IP-leak protection, secure DNS, proxy and search engine. Every option is the
 // user's choice; the defaults are the private ones.
-import { app, webContents } from "electron";
+import { app, nativeTheme, webContents } from "electron";
 import path from "path";
 import { readFileSync, writeFileSync } from "fs";
 import { fromElectronDetails } from "@ghostery/adblocker-electron";
@@ -31,6 +31,19 @@ export type BrowserSettings = {
     proxy: { mode: "system" | "direct" | "custom"; rules: string; bypass: string };
     /** How often the agent asks before acting (PLAN.md 1.2, Terminology). Masking, incognito and sensitive-site approval always apply. */
     approvalMode: ApprovalMode;
+    /** Light, dark, or follow the system. Also sets the colour scheme pages see. */
+    theme: "system" | "dark" | "light";
+    /** What a new window opens with: a New Tab, the tabs from last time, or the home page. */
+    startup: "newtab" | "restore" | "home";
+    /** The home page URL ("" = the New Tab page). */
+    homePage: string;
+    showHomeButton: boolean;
+    showBookmarksBar: boolean;
+    downloads: { askWhere: boolean; folder: string };
+    /** Local profile (no accounts): a display name and an avatar colour. */
+    profile: { name: string; avatar: string };
+    /** Whether the saved memory notes are given to the chat and the agent. */
+    memoryEnabled: boolean;
 };
 
 const DEFAULT_SETTINGS: BrowserSettings = {
@@ -47,6 +60,14 @@ const DEFAULT_SETTINGS: BrowserSettings = {
     secureDns: { mode: "automatic", provider: "cloudflare", customUrl: "" },
     proxy: { mode: "system", rules: "", bypass: "" },
     approvalMode: DEFAULT_APPROVAL_MODE,
+    theme: "dark",
+    startup: "restore",
+    homePage: "",
+    showHomeButton: false,
+    showBookmarksBar: false,
+    downloads: { askWhere: false, folder: "" },
+    profile: { name: "", avatar: "amber" },
+    memoryEnabled: true,
 };
 
 const DNS_SERVERS: Record<Exclude<DnsProvider, "custom">, string> = {
@@ -100,6 +121,8 @@ function sanitize(input: any, base: BrowserSettings): BrowserSettings {
     const shields = input?.shields ?? {};
     const dns = input?.secureDns ?? {};
     const proxy = input?.proxy ?? {};
+    const downloads = input?.downloads ?? {};
+    const profile = input?.profile ?? {};
     return {
         shields: {
             blockTrackers: bool(shields.blockTrackers, base.shields.blockTrackers),
@@ -122,7 +145,41 @@ function sanitize(input: any, base: BrowserSettings): BrowserSettings {
             bypass: str(proxy.bypass, base.proxy.bypass),
         },
         approvalMode: pick(input?.approvalMode, APPROVAL_MODES, base.approvalMode),
+        theme: pick(input?.theme, ["system", "dark", "light"], base.theme),
+        startup: pick(input?.startup, ["newtab", "restore", "home"], base.startup),
+        homePage: homeUrl(input?.homePage, base.homePage),
+        showHomeButton: bool(input?.showHomeButton, base.showHomeButton),
+        showBookmarksBar: bool(input?.showBookmarksBar, base.showBookmarksBar),
+        downloads: {
+            askWhere: bool(downloads.askWhere, base.downloads.askWhere),
+            folder: str(downloads.folder, base.downloads.folder, 1000),
+        },
+        profile: {
+            name: str(profile.name, base.profile.name, 40),
+            avatar: pick(profile.avatar, AVATARS, base.profile.avatar),
+        },
+        memoryEnabled: bool(input?.memoryEnabled, base.memoryEnabled),
     };
+}
+
+const AVATARS = ["amber", "rose", "violet", "blue", "teal", "green", "slate"] as const;
+
+/** A home page must be an http(s) URL; "" means the New Tab page. */
+function homeUrl(value: unknown, fallback: string): string {
+    if (typeof value !== "string") return fallback;
+    const text = value.trim().slice(0, 2000);
+    if (!text) return "";
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
+    try {
+        const url = new URL(withScheme);
+        return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function applyTheme() {
+    nativeTheme.themeSource = settings.theme;
 }
 
 export function loadSettings() {
@@ -131,6 +188,12 @@ export function loadSettings() {
     } catch {
         settings = structuredClone(DEFAULT_SETTINGS);
     }
+    applyTheme();
+}
+
+/** Puts every setting back to its default. */
+export function resetSettings(): BrowserSettings {
+    return updateSettings(structuredClone(DEFAULT_SETTINGS));
 }
 
 export function getSettings(): BrowserSettings {
@@ -161,7 +224,10 @@ export function updateSettings(patch: unknown): BrowserSettings {
         shields: { ...settings.shields, ...p.shields },
         secureDns: { ...settings.secureDns, ...p.secureDns },
         proxy: { ...settings.proxy, ...p.proxy },
+        downloads: { ...settings.downloads, ...p.downloads },
+        profile: { ...settings.profile, ...p.profile },
     }, settings);
+    applyTheme();
     try {
         writeFileSync(settingsPath(), JSON.stringify(settings, null, 2));
     } catch (error) {

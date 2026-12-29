@@ -66,6 +66,14 @@ declare global {
     agentReason?: string;
     reasons: string[];
     tool: string;
+    theme: "system" | "dark" | "light";
+    startup: "newtab" | "restore" | "home";
+    homePage: string;
+    showHomeButton: boolean;
+    showBookmarksBar: boolean;
+    downloads: { askWhere: boolean; folder: string };
+    profile: { name: string; avatar: string };
+    memoryEnabled: boolean;
     url?: string;
     alwaysOn: boolean;
   };
