@@ -39,3 +39,5 @@ Thumbs.db
 # Benchmark: its own Electron profile and raw run logs
 eval/.userdata/
 eval/results/logs/
+
+PLAN.md
