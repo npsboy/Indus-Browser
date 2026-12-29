@@ -147,12 +147,8 @@ function onAgentCloseActiveTab(callback: () => void) {
 }
 
 // Each sidebar conversation (`sessionId`) has its own agent and transcript; several can run at
-// once. Follow-ups in a conversation continue its transcript in main. `chatContext` carries chat
-// turns the agent wasn't part of (since its last run). Agent events below arrive tagged with
-// the sessionId they belong to.
-function runAgentInstruction(request: { sessionId: string; text: string; chatContext?: { role: 'user' | 'assistant'; content: string }[] }): Promise<void> {
-  return ipcRenderer.invoke('agent:run-instruction', request);
-}
+// once. Messages are sent through `sessions` below; agent events arrive tagged with the
+// sessionId they belong to (main has already recorded them in the session).
 
 function onAgentCursorFlash(callback: (_event: any, sessionId: string, pos: { x: number; y: number }) => void) {
   ipcRenderer.on("agent:cursor-flash", callback);
@@ -355,9 +351,37 @@ function classifyChatInput(text: string): Promise<any> {
     return ipcRenderer.invoke('classify-chat-input', text);
 }
 
-function generateSessionTitle(text: string): Promise<any> {
-    return ipcRenderer.invoke('session:generate-title', text);
+// ---- Sidebar sessions (main owns them: src/sessionStore.ts; events listed in main.ts) ----
+type ChatTurn = { role: 'user' | 'assistant'; content: string };
+
+function listen<A extends unknown[]>(channel: string, callback: (...args: A) => void) {
+    const listener = (_event: unknown, ...args: unknown[]) => callback(...(args as A));
+    ipcRenderer.on(channel, listener);
+    return () => { ipcRenderer.removeListener(channel, listener); };
 }
+
+const sessions = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('sessions:list'),
+    get: (sessionId: string): Promise<any | null> => ipcRenderer.invoke('sessions:get', sessionId),
+    /** A message typed in the sidebar; main decides (by mode) whether chat or the agent gets it. */
+    send: (request: { sessionId: string; text: string; mode: 'agent' | 'chat' | 'auto'; imageUrl?: string; activeTab?: { url: string; title?: string; webContentsId?: number } }): Promise<any> =>
+        ipcRenderer.invoke('sessions:send', request),
+    /** Hands `text` to the conversation's agent; `chatContext` is the Chat tab's conversation when it comes from there. */
+    runTask: (request: { sessionId: string; text: string; mode: 'agent' | 'chat' | 'auto'; chatContext?: ChatTurn[] }): Promise<any> =>
+        ipcRenderer.invoke('sessions:run-task', request),
+    setMode: (sessionId: string, mode: 'agent' | 'chat' | 'auto') => ipcRenderer.send('sessions:set-mode', sessionId, mode),
+    rename: (sessionId: string, title: string) => ipcRenderer.send('sessions:rename', sessionId, title),
+    remove: (sessionId: string) => ipcRenderer.send('sessions:delete', sessionId),
+    respondChatApproval: (sessionId: string, id: string, decision: 'allow' | 'deny') => ipcRenderer.send('sessions:chat-approval-response', sessionId, id, decision),
+    onSummary: (callback: (summary: any) => void) => listen('sessions:summary', callback),
+    onRemoved: (callback: (sessionId: string) => void) => listen('sessions:removed', callback),
+    onMessages: (callback: (sessionId: string, from: number, messages: any[]) => void) => listen('sessions:messages', callback),
+    onDetail: (callback: (sessionId: string, detail: { notes: string; checklist: { text: string; done: boolean }[] }) => void) => listen('sessions:detail', callback),
+    onStream: (callback: (sessionId: string, delta: string | null) => void) => listen('sessions:stream', callback),
+    onChatApproval: (callback: (sessionId: string, request: any) => void) => listen('sessions:chat-approval', callback),
+    onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => listen('sessions:chat-approval-cleared', callback),
+};
+
 
 contextBridge.exposeInMainWorld('api', {
     ping: ping,
@@ -398,7 +422,6 @@ contextBridge.exposeInMainWorld('api', {
     showItemInFolder,
     onAgentReloadActiveTab,
     onAgentCloseActiveTab,
-    runAgentInstruction,
     onAgentCursorFlash,
     onAgentAction,
     stopAgent,
@@ -424,5 +447,5 @@ contextBridge.exposeInMainWorld('api', {
     getApprovalModeOverride,
     searchRouteRequest,
     classifyChatInput,
-    generateSessionTitle
+    sessions,
 });

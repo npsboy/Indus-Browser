@@ -1,7 +1,7 @@
 // Tool calling for the chat model (role "conversant", PLAN.md 1.5 / 2.2). Pure code, no
 // Electron: the SSE parsing, the assembly of streamed tool-call fragments, and the small
-// table of chat tools the stream handler in main.ts runs. The tools themselves (read_page,
-// later run_browser_task) live elsewhere and are registered in that table.
+// table of chat tools the stream loop (chatStream.ts) runs. The tools themselves (read_page,
+// run_browser_task) live elsewhere and are registered in that table.
 
 /** A tool call as the OpenAI / OpenRouter API sends it back, assembled from the stream. */
 export type ChatToolCall = { id: string; name: string; arguments: string };
@@ -12,10 +12,13 @@ export type ChatToolDefinition = {
     function: { name: string; description: string; parameters: Record<string, unknown> };
 };
 
+/** A tool result that also ends the chat turn: no further model round (e.g. the agent took over). */
+export type ChatToolOutcome = { content: string; endTurn: true };
+
 /** One chat tool: its definition for the model and the code that runs it. `run` returns the tool result text. */
 export type ChatTool<Ctx> = {
     definition: ChatToolDefinition;
-    run: (args: Record<string, unknown>, ctx: Ctx) => Promise<string>;
+    run: (args: Record<string, unknown>, ctx: Ctx) => Promise<string | ChatToolOutcome>;
 };
 
 /** How many rounds of tool calls one chat reply may use before the model must answer in text. */
@@ -136,7 +139,13 @@ export function assistantToolCallMessage(text: string, calls: ChatToolCall[]) {
  * An unknown tool or a tool that throws gets an error result, so the model can carry on.
  */
 export async function runChatToolCalls<Ctx>(calls: ChatToolCall[], tools: ChatTool<Ctx>[], ctx: Ctx) {
+    return (await runChatToolCallsDetailed(calls, tools, ctx)).messages;
+}
+
+/** runChatToolCalls, and whether a tool ended the turn (every call still runs and gets its result). */
+export async function runChatToolCallsDetailed<Ctx>(calls: ChatToolCall[], tools: ChatTool<Ctx>[], ctx: Ctx) {
     const out: { role: "tool"; tool_call_id: string; content: string }[] = [];
+    let endTurn = false;
     for (const call of calls) {
         const tool = tools.find((t) => t.definition.function.name === call.name);
         let content: string;
@@ -144,12 +153,18 @@ export async function runChatToolCalls<Ctx>(calls: ChatToolCall[], tools: ChatTo
             content = `Error: there is no tool named "${call.name}".`;
         } else {
             try {
-                content = await tool.run(parseToolArguments(call.arguments), ctx);
+                const result = await tool.run(parseToolArguments(call.arguments), ctx);
+                if (typeof result === "string") {
+                    content = result;
+                } else {
+                    content = result.content;
+                    if (result.endTurn) endTurn = true;
+                }
             } catch (error) {
                 content = `Error: ${error instanceof Error ? error.message : String(error)}`;
             }
         }
         out.push({ role: "tool", tool_call_id: call.id, content });
     }
-    return out;
+    return { messages: out, endTurn };
 }
