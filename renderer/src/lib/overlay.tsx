@@ -112,6 +112,17 @@ export function OverlayPortal({ slot, children, margin = 12, focusable = false, 
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // So do layout changes around the anchor that don't resize the window (the sidebar or the
+  // DevTools panel opening narrows the page area the find bar sits in), whatever component
+  // re-renders: watch the sizes of the elements the portal sits in.
+  useEffect(() => {
+    const marker = markerRef.current;
+    if (!target || !marker) return;
+    const observer = new ResizeObserver(() => setResizeTick((n) => n + 1));
+    for (let el = marker.parentElement; el && !el.classList.contains("app-container"); el = el.parentElement) observer.observe(el);
+    return () => observer.disconnect();
+  }, [target]);
+
   measureRef.current = () => {
     const doc = targetRef.current;
     if (!doc || !contentRef.current) return;
