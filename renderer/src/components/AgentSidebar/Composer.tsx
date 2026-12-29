@@ -99,7 +99,7 @@ export default function Composer({ imageAttachment, showAssistantMenu, setShowAs
             onClick={resumeLastRun}
             title="Continue the last run where it stopped"
           >
-            <img src={playIcon} alt="" />
+            <img src={playIcon} alt="" className="icon-adaptive" />
             Resume
           </button>
         </div>
@@ -118,7 +118,7 @@ export default function Composer({ imageAttachment, showAssistantMenu, setShowAs
             onClick={isAgentPaused ? resumeAgent : pauseAgent}
             title={isAgentPaused ? "Resume" : "Pause"}
           >
-            <img src={isAgentPaused ? playIcon : pauseIcon} alt={isAgentPaused ? "Resume" : "Pause"} />
+            <img src={isAgentPaused ? playIcon : pauseIcon} alt={isAgentPaused ? "Resume" : "Pause"} className="icon-adaptive" />
           </button>
           )}
           {currentStepDelay && !isAgentWaiting && (
@@ -185,7 +185,7 @@ export default function Composer({ imageAttachment, showAssistantMenu, setShowAs
         />
         {isAgentRunning ? (
           <button className="agent-stop-button" onClick={stopAgent} title="Stop">
-            <img src={stopIcon} alt="Stop" />
+            <img src={stopIcon} alt="Stop" className="icon-adaptive" />
           </button>
         ) : (
           <button

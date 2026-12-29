@@ -1,0 +1,66 @@
+/* Light-theme overrides for highlight.js. ChatPage imports the dark GitHub theme
+   (highlight.js/styles/github-dark.css); inside .app-container.light these rules
+   swap in the GitHub light palette. Code block backgrounds follow the theme tokens. */
+.app-container.light .hljs {
+  color: #24292f;
+  background: var(--code-pre-bg);
+}
+
+.app-container.light .chat-code-block pre {
+  background: var(--code-pre-bg) !important;
+  border-color: var(--border);
+}
+
+.app-container.light .hljs-doctag,
+.app-container.light .hljs-keyword,
+.app-container.light .hljs-meta .hljs-keyword,
+.app-container.light .hljs-template-tag,
+.app-container.light .hljs-template-variable,
+.app-container.light .hljs-type,
+.app-container.light .hljs-variable.language_ { color: #cf222e; }
+
+.app-container.light .hljs-title,
+.app-container.light .hljs-title.class_,
+.app-container.light .hljs-title.class_.inherited__,
+.app-container.light .hljs-title.function_ { color: #8250df; }
+
+.app-container.light .hljs-attr,
+.app-container.light .hljs-attribute,
+.app-container.light .hljs-literal,
+.app-container.light .hljs-meta,
+.app-container.light .hljs-number,
+.app-container.light .hljs-operator,
+.app-container.light .hljs-variable,
+.app-container.light .hljs-selector-attr,
+.app-container.light .hljs-selector-class,
+.app-container.light .hljs-selector-id { color: #0550ae; }
+
+.app-container.light .hljs-regexp,
+.app-container.light .hljs-string,
+.app-container.light .hljs-meta .hljs-string { color: #0a3069; }
+
+.app-container.light .hljs-built_in,
+.app-container.light .hljs-symbol { color: #953800; }
+
+.app-container.light .hljs-comment,
+.app-container.light .hljs-code,
+.app-container.light .hljs-formula { color: #57606a; }
+
+.app-container.light .hljs-name,
+.app-container.light .hljs-quote,
+.app-container.light .hljs-selector-tag,
+.app-container.light .hljs-selector-pseudo { color: #116329; }
+
+.app-container.light .hljs-subst { color: #24292f; }
+
+.app-container.light .hljs-section { color: #0550ae; font-weight: bold; }
+
+.app-container.light .hljs-bullet { color: #953800; }
+
+.app-container.light .hljs-emphasis { color: #24292f; font-style: italic; }
+
+.app-container.light .hljs-strong { color: #24292f; font-weight: bold; }
+
+.app-container.light .hljs-addition { color: #116329; background-color: #dafbe1; }
+
+.app-container.light .hljs-deletion { color: #82071e; background-color: #ffebe9; }
