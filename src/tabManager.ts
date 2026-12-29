@@ -435,6 +435,10 @@ export class TabManager {
         if (!page) return;
         const current = page.getZoomFactor();
         page.setZoomFactor(direction === 0 ? 1 : nextZoomStep(current, direction));
+        // Reset also undoes a trackpad pinch (visual zoom): clamping its range to 1 snaps it back.
+        if (direction === 0) {
+            page.setVisualZoomLevelLimits(1, 1).then(() => allowPinch(page)).catch(() => {});
+        }
         for (const id of this.pages.keys()) this.readZoom(id, false);
         this.changed();
     }
@@ -660,7 +664,12 @@ export class TabManager {
             if (isMainFrame) reportCommit(url);
         });
 
+        // A trackpad pinch zooms the page natively (visual zoom, like Chrome); Chromium resets
+        // the allowed range with each document.
+        wc.on("dom-ready", () => allowPinch(wc));
+
         wc.on("did-finish-load", () => {
+            allowPinch(wc);
             // page-title-updated can be missed (the title never changed): resync here.
             const liveTitle = wc.getTitle();
             this.patch(tabId, (t) => ({ ...t, isLoading: false, ...(liveTitle ? { title: liveTitle } : {}) }));
@@ -1185,6 +1194,11 @@ export function parseOverlayName(frameName: string): { slot: string; docId: stri
     const cut = rest.lastIndexOf("-");
     if (cut <= 0) return null;
     return { slot: rest.slice(0, cut), docId: rest.slice(cut + 1) };
+}
+
+/** Native pinch zoom up to 4x (it doesn't fire zoom-changed; ctrl+wheel does). */
+function allowPinch(contents: Electron.WebContents) {
+    if (!contents.isDestroyed()) contents.setVisualZoomLevelLimits(1, 4).catch(() => {});
 }
 
 function readStore(file: string): TabData[] | null {
