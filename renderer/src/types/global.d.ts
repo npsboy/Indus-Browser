@@ -58,6 +58,79 @@ declare global {
 
   type ShieldsTabState = { site: string; shieldsUp: boolean; blocked: number };
 
+  type UiRect = { x: number; y: number; width: number; height: number };
+
+  /** Mirrors src/tabManager.ts (TabSnapshot / TabsState / TabEvent). Main owns the tabs (PLAN.md 3.1). */
+  type TabError = { kind: "load"; code: number; description: string; url: string } | { kind: "crash" };
+  type TabSnapshot = {
+    id: string;
+    url: string;
+    title?: string;
+    isActive: boolean;
+    faviconUrl?: string | null;
+    isLoading?: boolean;
+    history: string[];
+    historyIndex: number;
+    webContentsId: number | null;
+    zoom: number;
+    audible: boolean;
+    muted: boolean;
+    error?: TabError;
+  };
+  type TabsState = { tabs: TabSnapshot[]; closedCount: number; agentTabs: Record<string, string> };
+  type PageContextMenuParams = {
+    x: number;
+    y: number;
+    viewX: number;
+    viewY: number;
+    linkURL: string;
+    srcURL: string;
+    mediaType: string;
+    selectionText: string;
+    isEditable: boolean;
+    dictionarySuggestions: string[];
+    editFlags: { canUndo: boolean; canRedo: boolean; canCut: boolean; canCopy: boolean; canPaste: boolean; canDelete: boolean; canSelectAll: boolean; canEditRichly: boolean };
+  };
+  type TabEvent =
+    | { type: "visit"; tabId: string; url: string }
+    | { type: "title"; tabId: string; url: string; title: string }
+    | { type: "context-menu"; tabId: string; params: PageContextMenuParams }
+    | { type: "hover-url"; tabId: string; url: string }
+    | { type: "found"; tabId: string; activeMatch: number; matches: number }
+    | { type: "zoom-bubble"; tabId: string }
+    | { type: "devtools-closed"; tabId: string }
+    | { type: "mouse"; tabId: string; x: number; y: number }
+    | { type: "page-focus"; tabId: string };
+  type TabsApi = {
+    init: (legacyTabs: unknown) => TabsState;
+    onState: (callback: (state: TabsState) => void) => (() => void);
+    onEvent: (callback: (event: TabEvent) => void) => (() => void);
+    create: (request: { id: string; url: string; background?: boolean; openerId?: string }) => void;
+    activate: (tabId: string, focusPage?: boolean) => void;
+    close: (tabId: string) => void;
+    closeOthers: (keepId: string, onlyToRight: boolean) => void;
+    reopenClosed: () => string | null;
+    reorder: (order: string[]) => void;
+    navigate: (tabId: string, url: string, focusPage?: boolean) => void;
+    commitUrl: (tabId: string, url: string) => void;
+    back: (tabId: string) => void;
+    forward: (tabId: string) => void;
+    reload: (tabId: string, ignoreCache?: boolean) => void;
+    stop: (tabId: string) => void;
+    setTitle: (tabId: string, title: string) => void;
+    toggleMuted: (tabId: string) => void;
+    zoom: (tabId: string, direction: 1 | -1 | 0) => void;
+    find: (tabId: string, query: string, forward: boolean, findNext: boolean) => void;
+    stopFind: (tabId: string) => void;
+    pageCommand: (tabId: string, command: string, arg?: unknown) => void;
+    focusPage: (tabId: string) => void;
+    setPageArea: (rect: UiRect) => void;
+    trackMouse: (on: boolean) => void;
+    openDevTools: (tabId: string, inspectAt?: { x: number; y: number }) => void;
+    closeDevTools: (tabId: string) => void;
+    setDevToolsBounds: (tabId: string, rect: UiRect | null) => void;
+  };
+
   interface Window {
     api?: {
       ping: () => Promise<unknown>;
@@ -66,19 +139,17 @@ declare global {
       minimizeWindow: () => void;
       maximizeWindow: () => void;
       closeWindow: () => void;
-      onPinchZoom: (callback: (direction: "in" | "out", point?: { x: number; y: number }) => void) => (() => void);
-      onPinchPan: (callback: (info: { webContentsId: number; dx: number; dy: number }) => void) => (() => void);
-      setPinchZoomed: (webContentsId: number, zoomed: boolean) => void;
+      tabs: TabsApi;
+      overlay: {
+        set: (slot: string, rect: UiRect | null, focusable?: boolean) => void;
+        focus: (slot: string) => void;
+        focusUi: () => void;
+      };
       onBrowserCommand: (callback: (name: string, arg?: number) => void) => (() => void);
       onWindowMaximized: (callback: (maximized: boolean) => void) => (() => void);
       onWindowBlur: (callback: () => void) => (() => void);
       isWindowMaximized: () => Promise<boolean>;
-      onNavCommit: (callback: (info: { webContentsId: number; url: string; inPlace: boolean; replaced: boolean }) => void) => (() => void);
-      onAudioState:(callback: (info: { webContentsId: number; audible: boolean }) => void) => (() => void);
       writeClipboardText: (text: string) => void;
-      openDevTools: (targetId: number, hostId: number, inspectAt?: { x: number; y: number }) => void;
-      closeDevTools: (targetId: number) => void;
-      onDevToolsClosed: (callback: (targetId: number) => void) => (() => void);
       getAllCookies: () => Promise<BrowserCookie[]>;
       countCookiesForUrl: (url: string) => Promise<number>;
       removeCookie: (cookie: { domain?: string; path?: string; secure?: boolean; name: string }) => Promise<void>;
@@ -113,7 +184,6 @@ declare global {
       onAgentMode: (callback: (_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => void) => (() => void);
       onAgentTip: (callback: (_event: any, sessionId: string, tip: { id: string; auto: boolean; description: string; text: string }) => void) => (() => void);
       onAgentNotes: (callback: (_event: any, sessionId: string, notes: string) => void) => (() => void);
-      onOpenUrlInNewTab: (callback: (_event: any, url: string, info?: { disposition?: string; openerId?: number }) => void) => (() => void);
       chatRequest: (payload: any) => Promise<any>;
       chatStreamRequest: (
         payload: any,

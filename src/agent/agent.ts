@@ -751,8 +751,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             return null;
         }
 
-        // In label mode, use the guest's own size rather than the <webview> element's
-        // on-screen box, which a pinch-zoom CSS transform scales.
+        // In label mode, use the page's own size (the labels' coordinate space) rather than
+        // its view's box.
         const winW = Math.round(labelSurface?.w ?? webviewInfo.w);
         const winH = Math.round(labelSurface?.h ?? webviewInfo.h);
         const resized = image.resize({ width: 1200 });

@@ -9,6 +9,7 @@ import { fromElectronDetails } from "@ghostery/adblocker-electron";
 import { COSMETIC_PRELOAD, getAdblocker, initAdblock } from "./adblock";
 import { proxyOverrideFor, webRtcPolicyOverrideFor } from "./locationMask";
 import { APPROVAL_MODES, DEFAULT_APPROVAL_MODE, parseApprovalMode, type ApprovalMode } from "./agent/safety/sensitiveAction";
+import { allTabPages, isTabPage } from "./pageRegistry";
 
 export type SearchEngine = "google" | "duckduckgo" | "brave" | "bing" | "startpage";
 export type DnsProvider = "cloudflare" | "quad9" | "google" | "mullvad" | "custom";
@@ -266,7 +267,7 @@ function filterCspFor(details: Electron.OnHeadersReceivedListenerDetails) {
 
 /** Whether element hiding and scriptlets apply to the page `contents` shows (asked by the cosmetic preload). */
 function cosmeticFiltersApplyTo(contents: Electron.WebContents) {
-    if (contents.getType() !== "webview" || !settings.shields.blockTrackers) return false;
+    if (!isTabPage(contents) || !settings.shields.blockTrackers) return false;
     const url = contents.getURL();
     return /^https?:/.test(url) && shieldsUpFor(siteOf(hostOf(url)));
 }
@@ -379,9 +380,7 @@ function applyWebRtcPolicyTo(contents: Electron.WebContents) {
 }
 
 export function applyWebRtcPolicy() {
-    for (const contents of webContents.getAllWebContents()) {
-        if (contents.getType() === "webview" && !contents.isDestroyed()) applyWebRtcPolicyTo(contents);
-    }
+    for (const contents of allTabPages()) applyWebRtcPolicyTo(contents);
 }
 
 export function applyProxy(ses: Electron.Session) {

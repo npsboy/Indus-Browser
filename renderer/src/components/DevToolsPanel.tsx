@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 export type DevToolsRequest = {
   open: boolean;
@@ -8,102 +8,65 @@ export type DevToolsRequest = {
 };
 
 type DevToolsPanelProps = {
+  tabId: string;
   request: DevToolsRequest;
   visible: boolean;
   width: number;
-  getTargetId: () => number | null;
   onClose: () => void;
   onResizeStart: (clientX: number) => void;
 };
 
 /**
- * Docked DevTools for a single tab. Hosts the DevTools frontend in its own
- * <webview>, which the main process binds to the tab's page via
- * setDevToolsWebContents, so it inspects only that page — never the browser UI.
- * Stays mounted (hidden) once opened so the same host is reused on reopen.
+ * Docked DevTools for a single tab. The DevTools frontend runs in a view main owns
+ * (TabManager.openDevtools), bound to the tab's page via setDevToolsWebContents, so it
+ * inspects only that page, never the browser UI. This panel draws the header and resizer
+ * and reports where the frontend view goes (the placeholder below it).
  */
-export default function DevToolsPanel({ request, visible, width, getTargetId, onClose, onResizeStart }: DevToolsPanelProps) {
-  const hostRef = useRef<(HTMLWebViewElement & { getWebContentsId(): number; getURL(): string; executeJavaScript(code: string): Promise<unknown> }) | null>(null);
-  const [hostId, setHostId] = useState<number | null>(null);
+export default function DevToolsPanel({ tabId, request, visible, width, onClose, onResizeStart }: DevToolsPanelProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const onReady = () => {
-      try {
-        setHostId(host.getWebContentsId());
-      } catch {
-        // not attached yet; dom-ready will fire again
-      }
-    };
-    host.addEventListener("dom-ready", onReady, { once: true });
-    return () => host.removeEventListener("dom-ready", onReady);
-  }, []);
-
-  // Electron leaves the frontend's webContents marked hidden once DevTools
-  // loads into it, so nothing paints (rAF never fires, Elements stays blank)
-  // until the element is shown again. Bounce its display after every load.
-  // Webview methods throw until the guest is attached and dom-ready has fired.
-  function hostUrl() {
-    try {
-      return hostRef.current?.getURL() ?? "";
-    } catch {
-      return "";
-    }
-  }
-
-  // capturePage() on the window (the agent does this) can flip it back, so the
-  // panel also heals itself on hover.
-  function bounceHostDisplay() {
-    const host = hostRef.current;
-    if (!host) return;
-    host.style.display = "none";
-    window.requestAnimationFrame(() => {
-      host.style.display = "";
-    });
-  }
-
-  function healIfHidden() {
-    const host = hostRef.current;
-    if (!host || !hostUrl().startsWith("devtools://")) return;
-    host
-      .executeJavaScript("document.visibilityState")
-      .then((state) => {
-        if (state === "hidden") bounceHostDisplay();
-      })
-      .catch(() => {});
-  }
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const timers: number[] = [];
-    const onLoad = () => {
-      if (!hostUrl().startsWith("devtools://")) return;
-      for (const delay of [0, 250]) timers.push(window.setTimeout(bounceHostDisplay, delay));
-    };
-    host.addEventListener("did-finish-load", onLoad);
-    return () => {
-      host.removeEventListener("did-finish-load", onLoad);
-      timers.forEach((t) => window.clearTimeout(t));
-    };
-  }, []);
-
-  useEffect(() => {
-    if (visible) healIfHidden();
-  }, [visible]);
-
-  useEffect(() => {
-    if (!request.open || hostId == null) return;
-    const targetId = getTargetId();
-    if (targetId == null) return;
-    window.api?.openDevTools(targetId, hostId, request.inspectAt);
-    // getTargetId is read fresh on purpose; only a new request should re-fire.
+    if (!request.open) return;
+    window.api?.tabs.openDevTools(tabId, request.inspectAt);
+    // Only a new request should re-fire.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request.open, request.seq, hostId]);
+  }, [request.open, request.seq]);
+
+  // Keep main's view on the placeholder (or hidden while the panel is). Checked after every
+  // render too, since the panel can move without resizing (the sidebar opening, ...).
+  const lastSentRef = useRef("");
+  const report = () => {
+    const host = hostRef.current;
+    let rect: { x: number; y: number; width: number; height: number } | null = null;
+    if (host && visible) {
+      const r = host.getBoundingClientRect();
+      rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    }
+    const key = JSON.stringify(rect);
+    if (key === lastSentRef.current) return;
+    lastSentRef.current = key;
+    window.api?.tabs.setDevToolsBounds(tabId, rect);
+  };
+  const reportRef = useRef(report);
+  reportRef.current = report;
+  useLayoutEffect(() => report());
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const onChange = () => reportRef.current();
+    const observer = new ResizeObserver(onChange);
+    observer.observe(host);
+    window.addEventListener("resize", onChange);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onChange);
+    };
+  }, []);
+
+  useEffect(() => () => window.api?.tabs.setDevToolsBounds(tabId, null), [tabId]);
 
   return (
-    <div className="devtools-panel" style={{ width, display: visible ? undefined : "none" }} onMouseEnter={healIfHidden}>
+    <div className="devtools-panel" style={{ width, display: visible ? undefined : "none" }}>
       <div className="devtools-resizer" onMouseDown={(e) => { e.preventDefault(); onResizeStart(e.clientX); }} />
       <div className="devtools-header">
         <span className="devtools-title">
@@ -114,8 +77,7 @@ export default function DevToolsPanel({ request, visible, width, getTargetId, on
           <span className="material-symbols-outlined">close</span>
         </button>
       </div>
-      {/* No inline display style here: the agent locates the active page via webview[style*="display: flex"]. */}
-      <webview ref={hostRef} src="about:blank" className="devtools-webview" />
+      <div ref={hostRef} className="devtools-webview" />
     </div>
   );
 }

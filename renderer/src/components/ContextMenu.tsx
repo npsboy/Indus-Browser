@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useUiBlur } from "../lib/overlayDocs";
 
 export type MenuItem =
   | {
@@ -46,7 +47,8 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
     el.style.top = `${top}px`;
     el.style.transformOrigin = `${flipY ? "bottom" : "top"} ${flipX ? "right" : "left"}`;
     el.style.visibility = "visible";
-    // Take keyboard focus away from the page so arrows / Enter / Esc land here.
+    // Take keyboard focus away from the page so arrows / Enter / Esc land here (its overlay
+    // takes the window's keyboard focus: autoFocus on its OverlayPortal).
     el.focus({ preventScroll: true });
   }, [menu]);
 
@@ -69,12 +71,10 @@ export default function ContextMenu({ menu, onClose }: ContextMenuProps) {
   useEffect(() => {
     const onResize = () => onClose();
     window.addEventListener("resize", onResize);
-    window.addEventListener("blur", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("blur", onResize);
-    };
+    return () => window.removeEventListener("resize", onResize);
   }, [onClose]);
+  // Closes when focus leaves the UI, not when it moves into this menu's own overlay.
+  useUiBlur(true, onClose);
 
   return (
     <>
