@@ -37,6 +37,10 @@ test-site state reset (`POST /api/reset`), agent tab navigated to the start URL.
 
 Browse the test sites by hand with `node eval/server.js` and open http://localhost:4791/.
 
+## Watching a run live
+
+While a run is going, open **http://localhost:4791/_live** in any browser (the runner prints the URL). It shows the current task (n of N, title, the text the agent was given), every agent step and approval prompt as it happens, the final answer, and a pass/fail list with steps, time and cost per task. A viewer that opens late catches up on the whole run so far. The benchmark's Electron window shows the page itself; it uses its own profile, so watching changes nothing (just don't click in it).
+
 ## Budget guard
 
 The OpenRouter account is prepaid with little credit, and **all** benchmark runs together may

@@ -59,6 +59,57 @@ try {
   // Labelling falls back to markup heuristics without these.
 }
 
+// Page-change observer for the agent's post-action waits (agent/pageActivity.ts,
+// PLAN.md 2.6). Runs in this isolated world, in every frame; the DOM is shared, so
+// it sees the page's mutations while the page can't see it. Always counting (cheap),
+// so a change right after an action is never missed; it only talks to main while
+// armed (main sends "agent:watch-changes" with a time-to-live before agent actions).
+try {
+  const REPORT_THROTTLE_MS = 50;
+  let mutations = 0;
+  let reported = 0;
+  let lastChange = -1; // performance.now() of the last mutation, -1 = none yet
+  let armedUntil = 0;
+  let lastSent = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const report = () => {
+    timer = null;
+    const now = performance.now();
+    if (now > armedUntil) return;
+    lastSent = now;
+    const deltaCount = mutations - reported;
+    reported = mutations;
+    try {
+      ipcRenderer.send("agent:page-changes", {
+        deltaCount,
+        msSinceLastChange: lastChange < 0 ? null : Math.max(0, Math.round(now - lastChange)),
+      });
+    } catch { /* main is gone */ }
+  };
+  const schedule = () => {
+    if (timer !== null || performance.now() > armedUntil) return;
+    timer = setTimeout(report, Math.max(0, REPORT_THROTTLE_MS - (performance.now() - lastSent)));
+  };
+
+  // Observing the document (not documentElement, which may not exist yet at preload
+  // time) with subtree also catches the root element being inserted.
+  new MutationObserver((records) => {
+    mutations += records.length;
+    lastChange = performance.now();
+    schedule();
+  }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+
+  ipcRenderer.on("agent:watch-changes", (_event, ttlMs: unknown) => {
+    const ttl = typeof ttlMs === "number" && Number.isFinite(ttlMs) ? Math.min(Math.max(ttlMs, 0), 60_000) : 15_000;
+    armedUntil = performance.now() + ttl;
+    if (timer !== null) clearTimeout(timer);
+    report(); // the backlog and how long ago the last change was, right away
+  });
+} catch {
+  // Without it the agent's settle wait just sees navigation events.
+}
+
 // The preload also runs in subframes (for the hooks above); everything below
 // is about the top-level page only.
 if (window === window.top) {

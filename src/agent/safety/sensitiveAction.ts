@@ -79,7 +79,7 @@ export type ActionTarget = {
 export type ActionContext = {
     /**
      * Tool / command name. Agent tool names (click, type, fill, select_option,
-     * keypress, navigate, scroll, wait, ...) and AgentCommand types
+     * keypress, navigate, scroll, wait, ...) and the tool registry's command types
      * ("agent:click", ...) are both accepted; "submit" and "dom_manipulation"
      * are accepted as generic kinds. Unknown names count as state-changing.
      */

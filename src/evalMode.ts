@@ -226,12 +226,19 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
         await fsp.writeFile(cfg.outPath, JSON.stringify(out, null, 2));
     };
 
+    // Live view (eval/live.html, served by the test-site server at /_live). Fire and forget.
+    const live = (event: Record<string, unknown>) => {
+        fetch(`${cfg.siteUrl}/_live/event`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(event) }).catch(() => {});
+    };
+    live({ type: "run", label: cfg.label ?? "", total: cfg.tasks.length });
+
     for (const [index, task] of cfg.tasks.entries()) {
         if (budgetHit) {
             results.push({ id: task.id, success: false, skipped: "budget", error: "skipped: run budget reached" });
             continue;
         }
         console.log(`[EVAL] (${index + 1}/${cfg.tasks.length}) ${task.id}: starting`);
+        live({ type: "task", index: index + 1, total: cfg.tasks.length, id: task.id, title: (task as any).title ?? "", task: task.task });
         const sessionId = `eval-${task.id}-${Date.now().toString(36)}`;
         const warnings: string[] = [];
         /** Approval-gate prompts and takeovers in this task (auto-answered in eval mode). */
@@ -241,11 +248,13 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
         const done = new Promise<void>(resolve => { doneResolve = resolve; });
         tap = (channel, sid, payload) => {
             if (sid !== sessionId) return;
-            if (channel === "agent:done") { answer = typeof payload === "string" ? payload : ""; doneResolve(); }
-            else if (channel === "agent:warn" && typeof payload === "string") warnings.push(payload);
+            if (channel === "agent:done") { answer = typeof payload === "string" ? payload : ""; if (answer) live({ type: "answer", text: answer }); doneResolve(); }
+            else if (channel === "agent:warn" && typeof payload === "string") { warnings.push(payload); live({ type: "warn", text: payload }); }
+            else if (channel === "agent:action" && typeof payload === "string") live({ type: "action", text: payload });
             else if (channel === "agent:approval-request" && payload && typeof payload === "object") {
                 const r = payload as any;
                 approvals.push({ kind: String(r.kind), summary: r.summary ?? r.reason, reasons: r.reasons, alwaysOn: r.alwaysOn });
+                live({ type: "approval", kind: String(r.kind), summary: r.summary ?? r.reason });
             }
         };
 
@@ -338,6 +347,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
             trace,
         };
         results.push(result);
+        live({ type: "result", id: task.id, success, steps: result.steps, costUsd: result.costUsd, wallMs, error: result.error });
         console.log(`[EVAL] (${index + 1}/${cfg.tasks.length}) ${task.id}: ${success ? "PASS" : "FAIL"} steps=${result.steps} cost=$${result.costUsd.toFixed(4)} time=${(wallMs / 1000).toFixed(1)}s${result.error ? ` error=${result.error}` : ""}`);
         for (const c of checks) if (!c.pass) console.log(`[EVAL]     check ${c.type} failed: ${c.detail}`);
         await write(true);
@@ -346,6 +356,7 @@ async function runEval(cfg: EvalConfig, deps: EvalDeps) {
     offUsage();
     tap = null;
     runLoop.disable();
+    live({ type: "end" });
     await write(false);
     console.log(`[EVAL] done. run cost=$${runCost.toFixed(4)}`);
 }

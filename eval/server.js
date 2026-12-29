@@ -12,6 +12,8 @@
 //   GET  /api/orders?page=N          -> same-URL pagination data (sites/sameurl)
 //   GET  /api/slow?ms=N              -> waits N ms, then { ok: true } (spinner pages)
 //
+// Live view: GET /_live (page), /_live/stream (SSE), POST /_live/event (from eval mode).
+//
 // Standalone: `node eval/server.js [port]` to click through the sites by hand.
 
 const http = require("http");
@@ -36,6 +38,19 @@ const REF_PREFIX = { bookings: "BK", orders: "ORD", tickets: "TCK", pricematch: 
 
 let state = {};
 let counter = 0;
+
+// Live view of a running benchmark (eval/live.html at /_live): eval mode posts events here and
+// the page receives them over Server-Sent Events. Kept apart from `state`: /api/reset never clears it.
+const LIVE_PAGE = path.join(__dirname, "live.html");
+const liveEvents = [];
+const liveClients = new Set();
+function pushLive(event) {
+    if (event.type === "run") liveEvents.length = 0; // a new run starts a fresh view
+    liveEvents.push(event);
+    if (liveEvents.length > 5000) liveEvents.splice(0, liveEvents.length - 5000);
+    const line = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of liveClients) res.write(line);
+}
 
 function reset() {
     state = {};
@@ -80,6 +95,15 @@ async function handle(req, res) {
     const url = new URL(req.url, "http://localhost");
     const p = decodeURIComponent(url.pathname);
 
+    if (p === "/_live" || p === "/_live/") return send(res, 200, fs.readFileSync(LIVE_PAGE), TYPES[".html"]);
+    if (p === "/_live/stream") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+        for (const event of liveEvents) res.write(`data: ${JSON.stringify(event)}\n\n`); // catch up a late viewer
+        liveClients.add(res);
+        req.on("close", () => liveClients.delete(res));
+        return;
+    }
+    if (p === "/_live/event" && req.method === "POST") { pushLive({ ...(await readBody(req)), t: Date.now() }); return send(res, 200, { ok: true }); }
     if (p === "/api/reset" && req.method === "POST") { reset(); return send(res, 200, { ok: true }); }
     if (p === "/api/state") return send(res, 200, state);
     if (p.startsWith("/api/record/") && req.method === "POST") {

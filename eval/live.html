@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Indus benchmark — live</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; background: #12151c; color: #e6e6e6; }
+  header { padding: 14px 20px; background: #1b2030; border-bottom: 1px solid #2a3145; display: flex; gap: 24px; align-items: baseline; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; }
+  .muted { color: #8b93a7; }
+  main { display: grid; grid-template-columns: 1fr 360px; gap: 0; height: calc(100vh - 52px); }
+  #now { padding: 18px 22px; overflow: auto; }
+  #now h2 { margin: 0 0 4px; font-size: 20px; }
+  #task { font-size: 16px; background: #1b2030; border-left: 3px solid #5b8def; padding: 10px 14px; margin: 12px 0 16px; border-radius: 4px; }
+  #steps { list-style: none; padding: 0; margin: 0; }
+  #steps li { padding: 6px 10px; border-bottom: 1px solid #22283a; }
+  #steps li .t { color: #8b93a7; font-size: 12px; margin-right: 8px; font-variant-numeric: tabular-nums; }
+  #steps li.warn { color: #f5c26b; } #steps li.approval { color: #c9a0ff; } #steps li.answer { color: #8fe3a5; }
+  aside { border-left: 1px solid #2a3145; overflow: auto; }
+  aside h3 { margin: 0; padding: 12px 16px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b93a7; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 5px 10px; border-top: 1px solid #22283a; }
+  .pass { color: #8fe3a5; } .fail { color: #ff8a8a; } .run { color: #5b8def; }
+  #status.done { color: #8fe3a5; }
+</style></head>
+<body>
+<header><h1>Indus benchmark — live</h1><span id="run" class="muted"></span><span id="totals" class="muted"></span><span id="status" class="muted">waiting for a run…</span></header>
+<main>
+  <section id="now"><h2 id="title">No task running</h2><div class="muted" id="meta"></div><div id="task" hidden></div><ul id="steps"></ul></section>
+  <aside><h3>Tasks</h3><table id="results"></table></aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const rows = new Map(); let taskStart = 0; let passed = 0, done = 0, cost = 0;
+const fmt = (ms) => (ms / 1000).toFixed(1) + "s";
+function row(id) {
+  if (!rows.has(id)) { const tr = document.createElement("tr"); tr.innerHTML = `<td>${id}</td><td class="r"></td>`; $("results").appendChild(tr); rows.set(id, tr); }
+  return rows.get(id);
+}
+function step(text, cls) {
+  const li = document.createElement("li"); if (cls) li.className = cls;
+  li.innerHTML = `<span class="t">${fmt(Date.now() - taskStart)}</span>`; li.append(text);
+  $("steps").appendChild(li); li.scrollIntoView({ block: "end" });
+}
+function handle(e) {
+  if (e.type === "run") { rows.clear(); $("results").innerHTML = ""; passed = done = 0; cost = 0; $("run").textContent = `${e.label || "run"} · ${e.total} tasks`; $("status").textContent = "running"; $("status").className = "run"; }
+  else if (e.type === "task") {
+    taskStart = e.t; $("title").textContent = `${e.index}/${e.total} · ${e.id}`; $("meta").textContent = e.title || "";
+    $("task").hidden = false; $("task").textContent = e.task; $("steps").innerHTML = "";
+    const r = row(e.id).querySelector(".r"); r.textContent = "running…"; r.className = "r run";
+  }
+  else if (e.type === "action") step(e.text);
+  else if (e.type === "warn") step("⚠ " + e.text, "warn");
+  else if (e.type === "approval") step(`🔒 ${e.kind === "takeover" ? "Takeover" : "Approval"} (auto-answered): ${e.summary || ""}`, "approval");
+  else if (e.type === "answer") step("✔ Final answer: " + e.text, "answer");
+  else if (e.type === "result") {
+    done++; if (e.success) passed++; cost += e.costUsd || 0;
+    const r = row(e.id).querySelector(".r"); r.textContent = `${e.success ? "PASS" : "FAIL"} · ${e.steps} steps · ${fmt(e.wallMs)} · $${(e.costUsd || 0).toFixed(4)}`; r.className = "r " + (e.success ? "pass" : "fail");
+    $("totals").textContent = `${passed}/${done} passed · $${cost.toFixed(3)}`;
+    step(`${e.success ? "PASS" : "FAIL"}${e.error ? " — " + e.error : ""}`, e.success ? "answer" : "warn");
+  }
+  else if (e.type === "end") { $("status").textContent = "finished"; $("status").className = "done"; }
+}
+const es = new EventSource("/_live/stream");
+es.onmessage = (m) => handle(JSON.parse(m.data));
+</script>
+</body></html>

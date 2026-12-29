@@ -1,6 +1,6 @@
 {
   "limitUsd": 5,
-  "totalUsd": 0.485778,
+  "totalUsd": 0.831215,
   "runs": [
     {
       "file": "2026-12-24T15-36-36_debug1.json",
@@ -32,6 +32,14 @@
       "date": "2026-12-24T16:19:15.586Z",
       "tasks": 1,
       "costUsd": 0.007588,
+      "estimated": false
+    },
+    {
+      "file": "2026-12-24T16-21-33_phase2-safety.json",
+      "label": "phase2-safety",
+      "date": "2026-12-24T16:41:46.702Z",
+      "tasks": 25,
+      "costUsd": 0.345437,
       "estimated": false
     }
   ]

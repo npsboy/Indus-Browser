@@ -10,12 +10,14 @@
 
 const SCRIPT_TIMEOUT_MS = 3000;
 
-async function runInPage<T>(wc: Electron.WebContents, code: string): Promise<T | undefined> {
+/** Runs `code` in the page's main frame, or with `focused` in the frame that has keyboard focus. */
+async function runInPage<T>(wc: Electron.WebContents, code: string, focused = false): Promise<T | undefined> {
     if (wc.isDestroyed()) return undefined;
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), SCRIPT_TIMEOUT_MS); });
     try {
-        return await Promise.race([wc.mainFrame.executeJavaScript(code) as Promise<T>, timeout]);
+        const frame = focused ? wc.focusedFrame ?? wc.mainFrame : wc.mainFrame;
+        return await Promise.race([frame.executeJavaScript(code) as Promise<T>, timeout]);
     } catch {
         return undefined;
     } finally {
@@ -125,12 +127,55 @@ export async function pressKeyInBackground(wc: Electron.WebContents, combo: stri
     `);
 }
 
+/** Input types that hold typed text (others, like checkbox or range, don't take insertText). */
+const TEXT_INPUT_TYPES = ["text", "search", "email", "url", "tel", "password", "number", ""];
+
 /**
- * Types text into the focused field: a keydown/keyup pair per character (for
- * sites that listen to keys) around insertText (which fires the `input` events
- * controlled inputs need).
+ * True when keyboard focus is in a text field: an input that holds text, a textarea
+ * or a contenteditable element (looked up in the focused frame, following shadow roots).
+ * Text can go into those in one insertText call, which fires the `input` event that
+ * React-controlled inputs and autocomplete widgets listen to. Anything else (a game
+ * or canvas listening for key events on the document) needs per-key events.
+ */
+export async function focusedOnTextField(wc: Electron.WebContents): Promise<boolean> {
+    // In the focused frame, so a field inside an iframe is found too.
+    const result = await runInPage<boolean>(wc, `
+        (() => {
+            ${DEEP_ACTIVE}
+            const el = deepActive();
+            if (!el) return false;
+            if (el.isContentEditable) return true;
+            if (el.tagName === 'TEXTAREA') return !el.readOnly && !el.disabled;
+            if (el.tagName === 'INPUT') {
+                const type = (el.getAttribute('type') || '').toLowerCase();
+                return ${JSON.stringify(TEXT_INPUT_TYPES)}.includes(type) && !el.readOnly && !el.disabled;
+            }
+            return false;
+        })()
+    `, true);
+    return result === true;
+}
+
+/**
+ * Types text into the focused element. A text field gets the whole string in one
+ * insertText call (fires `input`), then a single keyup for widgets that react to
+ * key releases. Anything else gets a keydown/keypress, insertText and keyup per
+ * character (for sites that listen to keys).
  */
 export async function typeInBackground(wc: Electron.WebContents, text: string, beforeEachChar?: () => void): Promise<void> {
+    if (!/[\n\r\t\b]/.test(text) && text.length > 0 && await focusedOnTextField(wc)) {
+        beforeEachChar?.();
+        await wc.insertText(text);
+        const last = describeKey([...text].pop() ?? "");
+        const lastInit = JSON.stringify({ key: last.key, code: last.code, keyCode: last.keyCode, which: last.keyCode });
+        await runInPage(wc, `
+            (() => {
+                ${DEEP_ACTIVE}
+                deepActive().dispatchEvent(new KeyboardEvent('keyup', Object.assign({ bubbles: true, cancelable: true, composed: true }, ${lastInit})));
+            })()
+        `, true);
+        return;
+    }
     for (const char of text) {
         beforeEachChar?.();
         if (char === "\n" || char === "\r") {
