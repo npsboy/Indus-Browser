@@ -7,8 +7,8 @@
 const BACKEND_ORIGIN = "https://indus-backend.tushar-vijayanagar.workers.dev";
 const BACKEND_URL = `${BACKEND_ORIGIN}/llm`;
 
-/** Roles the backend has a model for `agent_strong` and `verifier` need the current Worker (see workerCapabilities). */
-export type AgentRole = "planner" | "supervisor" | "agent" | "agent_strong" | "verifier" | "conversant" | "titler" | "decider";
+/** Roles the backend has a model for (PLAN.md 2.9). `agent_strong` and `verifier` need the current Worker (see workerCapabilities). */
+export type AgentRole = "agent" | "agent_strong" | "verifier" | "conversant" | "titler" | "decider";
 
 export type LlmMessage = {
     role: "system" | "user" | "assistant" | "tool";
