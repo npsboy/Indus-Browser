@@ -156,3 +156,39 @@ test("usage listeners hear once per request, with the final response's usage (no
         off();
     }
 });
+
+// ── buildMessages: native transcript messages (PLAN.md 2.1) ─────────────────────
+
+test("buildMessages never merges messages into the system message", () => {
+    const out = buildMessages([
+        { role: "system", content: "static", cache: true },
+        { role: "system", content: "per-step text" },
+        { role: "user", content: "hi" },
+    ]) as any[];
+    assert.equal(out.length, 3);
+    assert.deepEqual(out[0], { role: "system", content: [{ type: "text", text: "static", cache_breakpoint: true }] });
+    assert.deepEqual(out[1], { role: "system", content: [{ type: "text", text: "per-step text" }] });
+});
+
+test("buildMessages: assistant tool calls with reasoning, tool results, a user image with the hint on its last part", () => {
+    const out = buildMessages([
+        { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "click", arguments: "" }], reasoningDetails: [{ type: "reasoning.summary", summary: "s" }] },
+        { role: "tool", toolCallId: "c1", content: "ok" },
+        { role: "user", content: "page", image: "data:image/png;base64,AA", cache: true },
+        { role: "assistant", content: "plain text reply" },
+    ]) as any[];
+    assert.deepEqual(out[0], {
+        role: "assistant", content: null,
+        tool_calls: [{ id: "c1", type: "function", function: { name: "click", arguments: "{}" } }],
+        reasoning_details: [{ type: "reasoning.summary", summary: "s" }],
+    });
+    assert.deepEqual(out[1], { role: "tool", tool_call_id: "c1", content: "ok" });
+    assert.deepEqual(out[2].content, [{ type: "text", text: "page" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA" }, cache_breakpoint: true }]);
+    assert.deepEqual(out[3], { role: "assistant", content: "plain text reply" });
+});
+
+test("readCompletion returns reasoning_details when the provider sends them", () => {
+    const details = [{ type: "reasoning.encrypted", data: "x" }];
+    assert.deepEqual(readCompletion({ choices: [{ message: { content: null, reasoning_details: details, tool_calls: [] } }] }).reasoningDetails, details);
+    assert.equal(readCompletion({ choices: [{ message: { content: "x", reasoning_details: [] } }] }).reasoningDetails, undefined);
+});
