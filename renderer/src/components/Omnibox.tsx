@@ -11,7 +11,9 @@ import {
   type OmniboxSuggestion,
 } from "../stores/omniboxStore";
 import { useSettingsStore } from "../stores/settingsStore";
-import { getActiveTab } from "../stores/tabsStore";
+import { getActiveTab, useTabsStore } from "../stores/tabsStore";
+import { toggleBookmark, useLocalData } from "../stores/localDataStore";
+import { IS_INCOGNITO } from "../lib/windowConfig";
 
 const set = useOmniboxStore.setState;
 
@@ -24,6 +26,9 @@ export default function Omnibox() {
   const ghostSuffix = useOmniboxStore((s) => s.ghostSuffix);
   const searchEngine = useSettingsStore((s) => s.settings?.searchEngine);
   const showSuggestions = focused && suggestions.length > 0;
+  const activeTab = useTabsStore((s) => s.tabsState.tabs.find((t) => t.isActive));
+  const bookmarked = useLocalData((s) => !!activeTab && s.bookmarks.some((b) => b.url === activeTab.url));
+  const canBookmark = !IS_INCOGNITO && !!activeTab && !isInternalUrl(activeTab.url);
 
   // Selection has to be applied after React swaps the elided display URL for
   // the full one, or it's lost when the value changes.
@@ -179,6 +184,19 @@ export default function Omnibox() {
 
       <ZoomBubble addressFocused={focused} />
 
+      {canBookmark && !focused && (
+        <button
+          type="button"
+          className={`address-star${bookmarked ? " on" : ""}`}
+          title={bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)"}
+          aria-label={bookmarked ? "Remove bookmark" : "Bookmark this page"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => activeTab && toggleBookmark(activeTab.url, activeTab.title || activeTab.url)}
+        >
+          <span className="material-symbols-outlined" style={{ fontVariationSettings: `"FILL" ${bookmarked ? 1 : 0}` }}>star</span>
+        </button>
+      )}
+
       {showSuggestions && (
         <OverlayPortal slot="omnibox" margin={{ top: 0, right: 34, bottom: 50, left: 34 }}>
         <div className="omnibox-suggestions" role="listbox" onMouseDown={(e) => e.preventDefault()}>
@@ -192,7 +210,7 @@ export default function Omnibox() {
               onClick={(e) => commitAddress(s, s.url, e.altKey)}
             >
               <span className="material-symbols-outlined omnibox-suggestion-icon">
-                {s.kind === "search" ? "search" : s.kind === "tab" ? "tab" : s.kind === "history" ? "history" : "public"}
+                {s.kind === "search" ? "search" : s.kind === "tab" ? "tab" : s.kind === "history" ? "history" : s.kind === "bookmark" ? "star" : "public"}
               </span>
               <span className="omnibox-suggestion-label">{s.label}</span>
               {s.detail && <span className="omnibox-suggestion-detail">{s.kind === "search" || s.kind === "tab" ? `— ${s.detail}` : s.detail}</span>}

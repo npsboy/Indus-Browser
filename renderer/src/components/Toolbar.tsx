@@ -4,13 +4,16 @@ import refreshIcon from "../assets/Icons/Refresh-Grey.png";
 import Omnibox from "./Omnibox";
 import AppMenu from "./AppMenu";
 import AgentButton from "./AgentSidebar/AgentButton";
-import { isInternalUrl } from "../lib/internalUrls";
+import { NEW_TAB_URL, isInternalUrl } from "../lib/internalUrls";
 import { IS_INCOGNITO } from "../lib/windowConfig";
 import { goBack, goForward, reloadActiveTab, stopActiveTab } from "../lib/tabActions";
 import { useTabsStore } from "../stores/tabsStore";
+import { useSettingsStore } from "../stores/settingsStore";
+import { navigateActiveTabToUrl } from "../lib/tabActions";
 
 /** Back / forward / reload, the address bar, and the right side (agent button or incognito badge, menu). */
 export default function Toolbar() {
+  const settings = useSettingsStore((s) => s.settings);
   const activeTab = useTabsStore((s) => s.tabsState.tabs.find((t) => t.isActive));
   const activeIsWeb = Boolean(activeTab && !isInternalUrl(activeTab.url));
   const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
@@ -21,10 +24,10 @@ export default function Toolbar() {
       {/* Navigation Controls */}
       <div className="nav-controls">
         <button className="nav-button" onClick={goBack} disabled={!canGoBack} title="Back (Alt+Left)">
-          <img src={backIcon} alt="Back" />
+          <img src={backIcon} alt="Back" className="icon-adaptive" />
         </button>
         <button className="nav-button" onClick={goForward} disabled={!canGoForward} title="Forward (Alt+Right)">
-          <img src={forwardIcon} alt="Forward" />
+          <img src={forwardIcon} alt="Forward" className="icon-adaptive" />
         </button>
         {activeTab?.isLoading && activeIsWeb ? (
           <button className="nav-button" onClick={stopActiveTab} title="Stop loading (Esc)">
@@ -39,7 +42,12 @@ export default function Toolbar() {
             disabled={!activeIsWeb}
             title="Reload (Ctrl+R)"
           >
-            <img src={refreshIcon} alt="Reload" />
+            <img src={refreshIcon} alt="Reload" className="icon-adaptive" />
+          </button>
+        )}
+        {settings?.showHomeButton && (
+          <button className="nav-button" onClick={() => navigateActiveTabToUrl(settings.homePage || NEW_TAB_URL, true)} title="Home">
+            <span className="material-symbols-outlined">home</span>
           </button>
         )}
       </div>

@@ -4,10 +4,12 @@ import ChatPage from "../pages/ChatPage";
 import HistoryPage from "../pages/HistoryPage";
 import CookiesPage from "../pages/CookiesPage";
 import SettingsPage from "../pages/SettingsPage";
+import DownloadsPage from "../pages/DownloadsPage";
+import BookmarksPage from "../pages/BookmarksPage";
 import FindBar from "./FindBar";
 import DownloadToasts from "./DownloadToasts";
 import { OverlayPortal } from "../lib/overlay";
-import { CHAT_URL, NEW_TAB_URL, isChatUrl, isCookiesUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl } from "../lib/internalUrls";
+import { CHAT_URL, NEW_TAB_URL, isBookmarksUrl, isChatUrl, isCookiesUrl, isDownloadsUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl } from "../lib/internalUrls";
 import { hostnameOf } from "../lib/url";
 import { IS_INCOGNITO } from "../lib/windowConfig";
 import { handleNewTabSearch } from "../lib/newTabSearch";
@@ -16,7 +18,6 @@ import { useChromeStore } from "../stores/chromeStore";
 import { useHistoryStore } from "../stores/historyStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useTabsStore } from "../stores/tabsStore";
-import { startAgentRun } from "../stores/sessionsStore";
 
 function friendlyLoadError(code: number, host: string) {
   if (code === -105 || code === -137) return `${host || "This site"}’s server IP address could not be found.`;
@@ -103,7 +104,7 @@ export default function PageArea() {
             style={{ display: tab.isActive ? "flex" : "none" }}
           >
             <NewTabPage
-              displayName="npsboy"
+              displayName={settings?.profile.name || ""}
               incognito={IS_INCOGNITO}
               onSearch={handleNewTabSearch}
               routingError={newTabRoutingError}
@@ -124,7 +125,6 @@ export default function PageArea() {
               onUrlChange={(newUrl) => updateTabUrl(tab.id, newUrl)}
               onTitleChange={(title) => setTabTitle(tab.id, title)}
               onExitToNewTab={() => updateTabUrl(tab.id, NEW_TAB_URL)}
-              onStartAgentTask={(text, taskHistory) => startAgentRun(text, taskHistory)}
             />
           </div>
         );
@@ -166,7 +166,19 @@ export default function PageArea() {
             className="cookies-page-shell"
             style={{ display: tab.isActive ? "flex" : "none", flex: 1, width: "100%", height: "100%" }}
           >
-            <SettingsPage settings={settings} onClose={() => closeTab(tab.id)} />
+            <SettingsPage settings={settings} section={tab.url.split("#")[1]} onClose={() => closeTab(tab.id)} />
+          </div>
+        );
+      } else if (isDownloadsUrl(tab.url)) {
+        return (
+          <div key={tab.id} className="history-page-shell" style={{ display: tab.isActive ? "flex" : "none", flex: 1, width: "100%", height: "100%" }}>
+            <DownloadsPage onClose={() => closeTab(tab.id)} />
+          </div>
+        );
+      } else if (isBookmarksUrl(tab.url)) {
+        return (
+          <div key={tab.id} className="history-page-shell" style={{ display: tab.isActive ? "flex" : "none", flex: 1, width: "100%", height: "100%" }}>
+            <BookmarksPage onOpenUrl={(url) => addTab(url, { openerId: tab.id })} onClose={() => closeTab(tab.id)} />
           </div>
         );
       }

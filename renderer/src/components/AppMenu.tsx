@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { OverlayPortal } from "../lib/overlay";
 import { useDismiss } from "../hooks/useDismiss";
-import { COOKIES_URL, HISTORY_URL, NEW_TAB_URL, SETTINGS_URL, isCookiesUrl, isHistoryUrl, isInternalUrl, isSettingsUrl } from "../lib/internalUrls";
+import { BOOKMARKS_URL, CLEAR_DATA_URL, COOKIES_URL, DOWNLOADS_URL, HISTORY_URL, NEW_TAB_URL, SETTINGS_URL, isBookmarksUrl, isCookiesUrl, isDownloadsUrl, isHistoryUrl, isInternalUrl, isSettingsUrl } from "../lib/internalUrls";
 import { IS_INCOGNITO } from "../lib/windowConfig";
 import { addTab, changeActiveZoom, openFindBar, openSingletonTab, reopenClosedTab, toggleDevToolsForTab } from "../lib/tabActions";
 import { useChromeStore } from "../stores/chromeStore";
@@ -69,8 +69,16 @@ export default function AppMenu() {
           {(
             [
               ...(IS_INCOGNITO ? [] : [{ label: "History", icon: "history", shortcut: "Ctrl+H", onSelect: () => openSingletonTab(HISTORY_URL, isHistoryUrl) }]),
-              { label: "Cookies and site data", icon: "cookie", shortcut: "Ctrl+Shift+Del", onSelect: () => openSingletonTab(COOKIES_URL, isCookiesUrl) },
+              ...(IS_INCOGNITO ? [] : [
+                { label: "Bookmarks", icon: "star", shortcut: "Ctrl+Shift+O", onSelect: () => openSingletonTab(BOOKMARKS_URL, isBookmarksUrl) },
+                { label: "Downloads", icon: "download", shortcut: "Ctrl+J", onSelect: () => openSingletonTab(DOWNLOADS_URL, isDownloadsUrl) },
+              ]),
+              { label: "Clear browsing data", icon: "delete_sweep", shortcut: "Ctrl+Shift+Del", onSelect: () => openSingletonTab(CLEAR_DATA_URL, isSettingsUrl) },
+              { label: "Cookies and site data", icon: "cookie", shortcut: "", onSelect: () => openSingletonTab(COOKIES_URL, isCookiesUrl) },
               { label: "Settings & Shields", icon: "settings", shortcut: "", onSelect: () => openSingletonTab(SETTINGS_URL, isSettingsUrl) },
+              { label: "Print…", icon: "print", shortcut: "Ctrl+P", disabled: !activeIsWeb, onSelect: () => activeTab && window.api?.tabs.pageCommand(activeTab.id, "print") },
+              { label: "Save page as…", icon: "save", shortcut: "Ctrl+S", disabled: !activeIsWeb, onSelect: () => activeTab && window.api?.tabs.pageCommand(activeTab.id, "savePage") },
+              { label: "Full screen", icon: "fullscreen", shortcut: "F11", onSelect: () => window.api?.toggleFullscreen() },
               { label: "Find…", icon: "find_in_page", shortcut: "Ctrl+F", disabled: !activeIsWeb, onSelect: openFindBar },
               { label: activeDevtoolsOpen ? "Close developer tools" : "Developer tools", icon: "code", shortcut: "F12", disabled: !activeIsWeb, onSelect: () => activeTab && toggleDevToolsForTab(activeTab.id) },
             ] as const

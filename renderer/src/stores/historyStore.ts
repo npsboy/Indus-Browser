@@ -25,6 +25,7 @@ if (!IS_INCOGNITO) {
   const off = window.api?.history.onChanged((change) => {
     if (change.type === "add") set((s) => ({ entries: [change.entry, ...s.entries].slice(0, cap) }));
     else if (change.type === "title") set((s) => (s.entries[0]?.url === change.url ? { entries: [{ ...s.entries[0], title: change.title }, ...s.entries.slice(1)] } : s));
+    else if (change.type === "reset") set({ entries: change.entries });
     else set({ entries: [] });
   });
   import.meta.hot?.dispose(() => {

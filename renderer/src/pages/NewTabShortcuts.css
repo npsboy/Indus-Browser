@@ -1,0 +1,22 @@
+/* Editable New Tab shortcuts. Base tile styles live in NewTabPage.css. */
+.new-tab-shortcut-wrap { position: relative; }
+.new-tab-shortcut-tools { position: absolute; top: 2px; right: 2px; display: flex; gap: 2px; opacity: 0; transition: opacity 0.15s; }
+.new-tab-shortcut-wrap:hover .new-tab-shortcut-tools,
+.new-tab-shortcut-wrap:focus-within .new-tab-shortcut-tools { opacity: 1; }
+.new-tab-shortcut-tools button { width: 22px; height: 22px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; background: var(--bg-raised, #2a2a2c); color: var(--text-muted, #a1a1aa); padding: 0; }
+.new-tab-shortcut-tools button:hover { background: var(--bg-hover, #3a3a3c); color: var(--text, #e8e5e0); }
+.new-tab-shortcut-tools .material-symbols-outlined { font-size: 14px; }
+.new-tab-shortcut-add { background: transparent; border: 0; cursor: pointer; font-family: inherit; }
+.new-tab-shortcut-add .new-tab-shortcut-letter { background: transparent; border: 1.5px dashed var(--border-strong, #52525b); color: var(--text-muted, #a1a1aa); }
+.new-tab-shortcut-add .material-symbols-outlined { font-size: 22px; }
+
+.shortcut-dialog-backdrop { position: fixed; inset: 0; z-index: 50; background: var(--scrim, rgba(0, 0, 0, 0.5)); display: grid; place-items: center; }
+.shortcut-dialog { width: 360px; max-width: calc(100vw - 32px); background: var(--bg-surface, #1c1c1e); color: var(--text, #e8e5e0); border: 1px solid var(--border, #2c2c2d); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 20px 60px var(--shadow, rgba(0, 0, 0, 0.5)); }
+.shortcut-dialog h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.shortcut-dialog label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-muted, #a1a1aa); }
+.shortcut-dialog input { background: var(--bg-input, #111); border: 1px solid var(--border, #2c2c2d); border-radius: 8px; color: var(--text, #e8e5e0); padding: 8px 10px; font-size: 14px; font-family: inherit; outline: none; }
+.shortcut-dialog input:focus { border-color: var(--accent, #d9a441); }
+.shortcut-dialog-error { font-size: 12.5px; color: var(--danger, #f87171); }
+.shortcut-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.shortcut-dialog-btn { border: 1px solid var(--border-strong, #3f3f46); background: transparent; color: var(--text, #e8e5e0); border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer; font-family: inherit; }
+.shortcut-dialog-btn.primary { background: var(--accent, #d9a441); border-color: var(--accent, #d9a441); color: var(--accent-contrast, #111); font-weight: 600; }

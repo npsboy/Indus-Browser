@@ -5,6 +5,7 @@ import { isInternalUrl } from "./internalUrls";
 import { formatDisplayUrl, looksLikeUrl, searchEngineLabel, toNavigableUrl, webSearchUrl } from "./url";
 import { getTabs, isClosing } from "../stores/tabsStore";
 import { getHistory } from "../stores/historyStore";
+import { useLocalData } from "../stores/localDataStore";
 import type { OmniboxSuggestion } from "../stores/omniboxStore";
 
 /** Remainder of the best history match for `typed` ("git" -> "hub.com"), or "". */
@@ -42,6 +43,14 @@ export function computeSuggestions(typed: string): OmniboxSuggestion[] {
     .forEach((t) => {
       out.push({ kind: "tab", label: t.title || formatDisplayUrl(t.url), detail: "Switch to this tab", url: t.url, tabId: t.id });
       seen.add(t.url);
+    });
+
+  useLocalData.getState().bookmarks
+    .filter((b) => !seen.has(b.url) && (b.title.toLowerCase().includes(lower) || formatDisplayUrl(b.url).toLowerCase().includes(lower)))
+    .slice(0, 3)
+    .forEach((b) => {
+      out.push({ kind: "bookmark", label: b.title, detail: formatDisplayUrl(b.url), url: b.url });
+      seen.add(b.url);
     });
 
   const scored: { entry: HistoryEntry; score: number }[] = [];

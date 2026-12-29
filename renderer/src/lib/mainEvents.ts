@@ -2,7 +2,7 @@
 // forwards (browser commands), and the agent's requests to reload / close the active tab.
 // Subscribed once, when App first imports this module. (Tabs pages open themselves, with
 // target=_blank, window.open or Ctrl/middle-click, are placed by main: TabManager.openFromPage.)
-import { COOKIES_URL, HISTORY_URL, NEW_TAB_URL, isCookiesUrl, isHistoryUrl, isInternalUrl } from "./internalUrls";
+import { BOOKMARKS_URL, CLEAR_DATA_URL, DOWNLOADS_URL, HISTORY_URL, NEW_TAB_URL, isBookmarksUrl, isDownloadsUrl, isHistoryUrl, isInternalUrl, isSettingsUrl } from "./internalUrls";
 import { IS_INCOGNITO } from "./windowConfig";
 import { openPageContextMenu } from "./contextMenus";
 import {
@@ -12,6 +12,7 @@ import {
 import { getActiveTab, getLiveTabs } from "../stores/tabsStore";
 import { recordHistoryTitle, recordHistoryVisit } from "../stores/historyStore";
 import { showZoomBubble, useChromeStore } from "../stores/chromeStore";
+import { toggleBookmark } from "../stores/localDataStore";
 import { markDevToolsClosed } from "../stores/devtoolsStore";
 import { focusAddressBar, getAddressInput, leaveAddressBar } from "../stores/omniboxStore";
 
@@ -101,7 +102,25 @@ function handleBrowserCommand(name: string, arg?: number) {
       if (!IS_INCOGNITO) openSingletonTab(HISTORY_URL, isHistoryUrl);
       break;
     case "site-data":
-      openSingletonTab(COOKIES_URL, isCookiesUrl);
+      openSingletonTab(CLEAR_DATA_URL, isSettingsUrl);
+      break;
+    case "downloads":
+      if (!IS_INCOGNITO) openSingletonTab(DOWNLOADS_URL, isDownloadsUrl);
+      break;
+    case "bookmarks":
+      if (!IS_INCOGNITO) openSingletonTab(BOOKMARKS_URL, isBookmarksUrl);
+      break;
+    case "fullscreen":
+      window.api?.toggleFullscreen();
+      break;
+    case "print":
+      if (activeTab && !isInternalUrl(activeTab.url)) window.api?.tabs.pageCommand(activeTab.id, "print");
+      break;
+    case "save-page":
+      if (activeTab && !isInternalUrl(activeTab.url)) window.api?.tabs.pageCommand(activeTab.id, "savePage");
+      break;
+    case "bookmark":
+      if (!IS_INCOGNITO && activeTab && !isInternalUrl(activeTab.url)) toggleBookmark(activeTab.url, activeTab.title || activeTab.url);
       break;
     case "back":
       goBack();

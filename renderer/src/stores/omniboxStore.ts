@@ -6,7 +6,7 @@ import { getActiveTab, useTabsStore } from "./tabsStore";
 // The address bar (omnibox): what it shows, and whether it is being edited.
 
 export type OmniboxSuggestion = {
-  kind: "search" | "url" | "history" | "tab";
+  kind: "search" | "url" | "history" | "tab" | "bookmark";
   label: string;
   detail?: string;
   url: string;

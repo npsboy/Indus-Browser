@@ -1,5 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useHistoryStore } from "../stores/historyStore";
+import { useLocalData } from "../stores/localDataStore";
+import { addTab, navigateActiveTabToUrl } from "../lib/tabActions";
+import { hostnameOf } from "../lib/url";
 import "./NewTabPage.css";
+import "./NewTabShortcuts.css";
 import logo from "../assets/logos/Logo-Orange.png";
 import { useLoadingText } from "../hooks/useLoadingText";
 import { searchEngineName } from "../lib/url";
@@ -81,6 +86,128 @@ function LocationMaskCard() {
   );
 }
 
+type Tile = { key: string; url: string; title: string; record?: ShortcutRecord };
+
+const MAX_TILES = 8;
+const siteKey = (url: string) => hostnameOf(url).replace(/^www\./, "");
+
+/** The editor for one tile: a name and an address. `record` is set when editing a saved shortcut. */
+function ShortcutDialog({ initial, onSave, onClose }: { initial: { url: string; title: string }; onSave: (url: string, title: string) => Promise<boolean>; onClose: () => void }) {
+  const [url, setUrl] = useState(initial.url);
+  const [title, setTitle] = useState(initial.title);
+  const [error, setError] = useState("");
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!url.trim()) { setError("Enter a web address."); return; }
+    if (await onSave(url.trim(), title.trim())) onClose();
+    else setError("That doesn’t look like a web address.");
+  };
+  return (
+    <div className="shortcut-dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="shortcut-dialog" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && onClose()}>
+        <h2>{initial.url ? "Edit shortcut" : "Add shortcut"}</h2>
+        <label>
+          Name
+          <input autoFocus value={title} maxLength={60} placeholder="e.g. Work mail" onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label>
+          Address
+          <input value={url} placeholder="example.com" spellCheck={false} onChange={(e) => { setUrl(e.target.value); setError(""); }} />
+        </label>
+        {error && <div className="shortcut-dialog-error">{error}</div>}
+        <div className="shortcut-dialog-actions">
+          <button type="button" className="shortcut-dialog-btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="shortcut-dialog-btn primary">Save</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/**
+ * Up to 8 tiles. Your own shortcuts come first; the remaining slots are filled with the sites you
+ * visit most (letter tiles, so no network request is made). Any tile can be edited or removed: a
+ * suggested one becomes yours when edited and is hidden when removed.
+ */
+function ShortcutTiles() {
+  const records = useLocalData((s) => s.shortcuts);
+  const history = useHistoryStore((s) => s.entries);
+  const [editor, setEditor] = useState<{ record?: ShortcutRecord; url: string; title: string } | null>(null);
+
+  const tiles = useMemo<Tile[]>(() => {
+    const out: Tile[] = [];
+    const seen = new Set<string>();
+    for (const r of records) {
+      if (r.hidden) { seen.add(siteKey(r.url)); continue; }
+    }
+    for (const r of [...records].reverse()) {
+      if (r.hidden || out.length >= MAX_TILES) continue;
+      out.push({ key: r.id, url: r.url, title: r.title || siteKey(r.url), record: r });
+      seen.add(siteKey(r.url));
+    }
+    const counts = new Map<string, { url: string; n: number }>();
+    for (const e of history) {
+      const host = siteKey(e.url);
+      if (!host) continue;
+      const known = counts.get(host);
+      if (known) known.n++;
+      else counts.set(host, { url: `${new URL(e.url).origin}/`, n: 1 });
+    }
+    for (const [host, c] of [...counts.entries()].sort((a, b) => b[1].n - a[1].n)) {
+      if (out.length >= MAX_TILES) break;
+      if (seen.has(host)) continue;
+      seen.add(host);
+      out.push({ key: `auto:${host}`, url: c.url, title: host });
+    }
+    return out;
+  }, [records, history]);
+
+  const save = async (url: string, title: string) => {
+    const api = window.api?.shortcuts;
+    if (!api) return false;
+    const done = editor?.record ? await api.update(editor.record.id, url, title) : await api.add(url, title);
+    return !!done;
+  };
+  const remove = (tile: Tile) => {
+    if (tile.record) window.api?.shortcuts.remove(tile.record.id);
+    else window.api?.shortcuts.hideSite(tile.url);
+  };
+
+  return (
+    <div className="new-tab-shortcuts">
+      {tiles.map((t) => (
+        <div key={t.key} className="new-tab-shortcut-wrap">
+          <a
+            href={t.url}
+            className="new-tab-shortcut"
+            title={t.url}
+            onClick={(e) => { e.preventDefault(); navigateActiveTabToUrl(t.url, true); }}
+            onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); addTab(t.url); } }}
+          >
+            <span className="new-tab-shortcut-letter">{(siteKey(t.url).charAt(0) || "?").toUpperCase()}</span>
+            <span className="new-tab-shortcut-title">{t.title}</span>
+          </a>
+          <div className="new-tab-shortcut-tools">
+            <button type="button" aria-label={`Edit ${t.title}`} title="Edit" onClick={() => setEditor({ record: t.record, url: t.url, title: t.record ? t.record.title : "" })}>
+              <span className="material-symbols-outlined">edit</span>
+            </button>
+            <button type="button" aria-label={`Remove ${t.title}`} title="Remove" onClick={() => remove(t)}>
+              <span className="material-symbols-outlined">close</span>
+            </button>
+          </div>
+        </div>
+      ))}
+      {tiles.length < MAX_TILES && (
+        <button type="button" className="new-tab-shortcut new-tab-shortcut-add" onClick={() => setEditor({ url: "", title: "" })}>
+          <span className="new-tab-shortcut-letter"><span className="material-symbols-outlined">add</span></span>
+          <span className="new-tab-shortcut-title">Add shortcut</span>
+        </button>
+      )}
+      {editor && <ShortcutDialog initial={editor} onSave={save} onClose={() => setEditor(null)} />}
+    </div>
+  );
+}
+
 function NewTabPage({ displayName, incognito, onSearch, routingError, onOpenChat }: NewTabPageProps) {
   const [query, setQuery] = useState("");
   const [isRouting, setIsRouting] = useState(false);
@@ -122,7 +249,7 @@ function NewTabPage({ displayName, incognito, onSearch, routingError, onOpenChat
         ) : (
           <div className="new-tab-heading">
             <img src={logo} alt="" className="new-tab-heading-logo" />
-            <h1>Welcome back, {displayName}</h1>
+            <h1>{displayName ? `Welcome back, ${displayName}` : "Welcome back"}</h1>
           </div>
         )}
         <div className="new-tab-search-stack">
@@ -154,6 +281,7 @@ function NewTabPage({ displayName, incognito, onSearch, routingError, onOpenChat
             ) : null}
           </div>
         </div>
+        {!incognito && <ShortcutTiles />}
         {incognito && <LocationMaskCard />}
         {incognito && (
           <div className="new-tab-incognito-info">
