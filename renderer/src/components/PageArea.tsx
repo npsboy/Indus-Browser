@@ -16,6 +16,7 @@ import { useChromeStore } from "../stores/chromeStore";
 import { useHistoryStore } from "../stores/historyStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useTabsStore } from "../stores/tabsStore";
+import { startAgentRun } from "../stores/sessionsStore";
 
 function friendlyLoadError(code: number, host: string) {
   if (code === -105 || code === -137) return `${host || "This site"}’s server IP address could not be found.`;
@@ -40,17 +41,12 @@ function StatusBubble({ activeIsWeb }: { activeIsWeb: boolean }) {
   );
 }
 
-type PageAreaProps = {
-  /** The full-page Chat hands a task to the agent. */
-  onStartAgentTask: (text: string, chatTabHistory?: ChatTurn[]) => void;
-};
-
 /**
  * Where the pages go. Web pages are views main lays over this area; Indus's own pages are
  * drawn here (main hides the page views while one is active). Also the page's error page,
  * find bar, link-hover bubble and download toasts.
  */
-export default function PageArea({ onStartAgentTask }: PageAreaProps) {
+export default function PageArea() {
   // Not memoized: the pages re-render whenever this does, as they did inside App (the new
   // tab page reads the search engine while rendering).
   "use no memo";
@@ -128,7 +124,7 @@ export default function PageArea({ onStartAgentTask }: PageAreaProps) {
               onUrlChange={(newUrl) => updateTabUrl(tab.id, newUrl)}
               onTitleChange={(title) => setTabTitle(tab.id, title)}
               onExitToNewTab={() => updateTabUrl(tab.id, NEW_TAB_URL)}
-              onStartAgentTask={(text, taskHistory) => onStartAgentTask(text, taskHistory)}
+              onStartAgentTask={(text, taskHistory) => startAgentRun(text, taskHistory)}
             />
           </div>
         );

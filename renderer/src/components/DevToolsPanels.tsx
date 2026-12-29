@@ -5,11 +5,12 @@ import { closeDevToolsForTab } from "../lib/tabActions";
 import { setDevToolsWidth, useDevToolsStore } from "../stores/devtoolsStore";
 import { useChromeStore } from "../stores/chromeStore";
 import { useTabsStore } from "../stores/tabsStore";
+import { useSessionsStore } from "../stores/sessionsStore";
 
 let resizeStart: { startX: number; startWidth: number } | null = null;
 
 /** Each tab's docked DevTools panel (shown for the active tab), right of the page. */
-export default function DevToolsPanels({ sidebarOpen }: { sidebarOpen: boolean }) {
+export default function DevToolsPanels() {
   // Not memoized: a panel re-reports where its view goes after every render, and the
   // sidebar opening or being resized moves it without resizing it, so it has to re-render
   // then (as it did inside App).
@@ -18,8 +19,8 @@ export default function DevToolsPanels({ sidebarOpen }: { sidebarOpen: boolean }
   const devtools = useDevToolsStore((s) => s.requests);
   const devtoolsWidth = useDevToolsStore((s) => s.width);
   const isResizing = useDevToolsStore((s) => s.isResizing);
+  useSessionsStore((s) => s.showAssistant);
   useChromeStore((s) => s.sidebarWidth);
-  void sidebarOpen;
 
   useEffect(() => {
     if (!isResizing) return;

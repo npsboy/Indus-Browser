@@ -1,16 +1,16 @@
-import type { ReactNode } from "react";
 import backIcon from "../assets/Icons/Back-Grey.png";
 import forwardIcon from "../assets/Icons/Forward-Grey.png";
 import refreshIcon from "../assets/Icons/Refresh-Grey.png";
 import Omnibox from "./Omnibox";
 import AppMenu from "./AppMenu";
+import AgentButton from "./AgentSidebar/AgentButton";
 import { isInternalUrl } from "../lib/internalUrls";
 import { IS_INCOGNITO } from "../lib/windowConfig";
 import { goBack, goForward, reloadActiveTab, stopActiveTab } from "../lib/tabActions";
 import { useTabsStore } from "../stores/tabsStore";
 
 /** Back / forward / reload, the address bar, and the right side (agent button or incognito badge, menu). */
-export default function Toolbar({ agentButton }: { agentButton: ReactNode }) {
+export default function Toolbar() {
   const activeTab = useTabsStore((s) => s.tabsState.tabs.find((t) => t.isActive));
   const activeIsWeb = Boolean(activeTab && !isInternalUrl(activeTab.url));
   const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
@@ -54,7 +54,7 @@ export default function Toolbar({ agentButton }: { agentButton: ReactNode }) {
             Incognito
           </div>
         ) : (
-          agentButton
+          <AgentButton />
         )}
 
         <AppMenu />
