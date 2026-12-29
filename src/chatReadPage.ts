@@ -27,6 +27,8 @@ export type ChatToolContext = {
      * tool result. Missing where the agent can't run (incognito windows).
      */
     startBrowserTask?: (task: string) => string;
+    /** Saves a note to the user's memory and returns the tool result. Missing in incognito or when memory is off. */
+    remember?: (text: string) => string;
 };
 
 const MAX_PAGE_CHARS = 6000;
@@ -120,10 +122,30 @@ export const readPageTool: ChatTool<ChatToolContext> = {
     },
 };
 
+/** The chat model's `remember` tool: saves one fact the user shared about themselves. */
+const rememberTool: ChatTool<ChatToolContext> = {
+    definition: {
+        type: "function",
+        function: {
+            name: "remember",
+            description: "Save a short fact about the user to their memory (a preference, their city, diet, name, a recurring need) so it is known in future conversations. Call it when the user asks you to remember something, or states a lasting personal fact or preference worth keeping. Not for one-off task details or anything sensitive such as passwords, card numbers or health records.",
+            parameters: {
+                type: "object",
+                properties: { note: { type: "string", description: "The fact, written as one short sentence about the user, e.g. \"Is vegetarian\" or \"Lives in Pune\"." } },
+                required: ["note"],
+            },
+        },
+    },
+    async run(args, ctx) {
+        if (!ctx.remember) return "Memory is not available here.";
+        return ctx.remember(typeof args.note === "string" ? args.note : "");
+    },
+};
+
 /**
  * The chat tools offered for a request. read_page only when the request says which tab is
  * open; run_browser_task where the agent can run (`browserTask`).
  */
-export function chatToolsFor(activeTab: ChatActiveTab | null, options: { browserTask?: boolean } = {}): ChatTool<ChatToolContext>[] {
-    return [...(activeTab ? [readPageTool] : []), ...(options.browserTask ? [runBrowserTaskTool] : [])];
+export function chatToolsFor(activeTab: ChatActiveTab | null, options: { browserTask?: boolean; remember?: boolean } = {}): ChatTool<ChatToolContext>[] {
+    return [...(activeTab ? [readPageTool] : []), ...(options.browserTask ? [runBrowserTaskTool] : []), ...(options.remember ? [rememberTool] : [])];
 }

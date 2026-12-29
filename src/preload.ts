@@ -399,7 +399,55 @@ contextBridge.exposeInMainWorld('api', {
     maximizeWindow,
     closeWindow,
     tabs,
+// ---- Local data: downloads, bookmarks, memory, clear-data (regular windows only) ----
+const downloads = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('downloads:list'),
+    action: (id: string, action: 'pause' | 'resume' | 'cancel' | 'open' | 'show' | 'remove') => ipcRenderer.send('downloads:action', id, action),
+    clear: () => ipcRenderer.send('downloads:clear'),
+    chooseFolder: (): Promise<string | null> => ipcRenderer.invoke('downloads:choose-folder'),
+    onChanged: (callback: (change: any) => void) => listen('downloads:changed', callback),
+};
+
+const shortcuts = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('shortcuts:list'),
+    add: (url: string, title: string): Promise<any> => ipcRenderer.invoke('shortcuts:add', url, title),
+    update: (id: string, url: string, title: string): Promise<any> => ipcRenderer.invoke('shortcuts:update', id, url, title),
+    remove: (id: string) => ipcRenderer.send('shortcuts:remove', id),
+    hideSite: (url: string) => ipcRenderer.send('shortcuts:hide-site', url),
+    reset: () => ipcRenderer.send('shortcuts:reset'),
+    onChanged: (callback: (items: any[]) => void) => listen('shortcuts:changed', callback),
+};
+
+const bookmarks = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('bookmarks:list'),
+    add: (url: string, title: string): Promise<any> => ipcRenderer.invoke('bookmarks:add', url, title),
+    rename: (id: string, title: string) => ipcRenderer.send('bookmarks:rename', id, title),
+    remove: (id: string) => ipcRenderer.send('bookmarks:remove', id),
+    onChanged: (callback: (change: any) => void) => listen('bookmarks:changed', callback),
+};
+
+const memory = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('memory:list'),
+    add: (text: string): Promise<any> => ipcRenderer.invoke('memory:add', text),
+    update: (id: string, text: string) => ipcRenderer.send('memory:update', id, text),
+    remove: (id: string) => ipcRenderer.send('memory:remove', id),
+    clear: () => ipcRenderer.send('memory:clear'),
+    onChanged: (callback: (change: any) => void) => listen('memory:changed', callback),
+};
+
+const clearBrowsingData = (request: { since?: number; history?: boolean; downloads?: boolean; chats?: boolean; cookies?: boolean; cache?: boolean }): Promise<void> =>
+    ipcRenderer.invoke('data:clear', request);
+
     overlay,
+    toggleFullscreen: () => ipcRenderer.send('window:toggle-fullscreen'),
+    resetSettings: (): Promise<any> => ipcRenderer.invoke('settings:reset'),
+    getAbout: (): Promise<{ version: string; electron: string; chrome: string; node: string; userData: string }> => ipcRenderer.invoke('app:about'),
+    downloads,
+    shortcuts,
+    bookmarks,
+    memory,
+    clearBrowsingData,
+    deleteAllSessions: () => ipcRenderer.send('sessions:delete-all'),
     onBrowserCommand,
     onWindowMaximized,
     onWindowBlur,

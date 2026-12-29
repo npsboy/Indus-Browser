@@ -18,7 +18,7 @@
  * - Any navigation in any view steals keyboard focus: see the focus guard below.
  */
 
-import { WebContentsView, type BrowserWindow } from "electron";
+import { dialog, WebContentsView, type BrowserWindow } from "electron";
 import { promises as fsp, readFileSync } from "fs";
 import path from "path";
 import type { AgentTabBridge, AgentTabInfo, AgentTabSurface } from "./agent/agent";
@@ -85,7 +85,7 @@ export type PageContextMenuParams = {
     editFlags: Electron.EditFlags;
 };
 
-export type PageCommand = "copy" | "cut" | "paste" | "undo" | "redo" | "selectAll" | "print" | "replaceMisspelling" | "copyImageAt" | "downloadURL";
+export type PageCommand = "copy" | "cut" | "paste" | "undo" | "redo" | "selectAll" | "print" | "replaceMisspelling" | "copyImageAt" | "downloadURL" | "savePage";
 
 export type WindowKind = { incognito: boolean; partition: string; initialUrl?: string };
 
@@ -109,6 +109,8 @@ export type TabManagerOptions = {
 type PageEntry = {
     view: WebContentsView;
     /** Chromium's history length/index at the last main-frame commit (to tell replaced entries). */
+    /** Whether the saved tabs are reopened (the "Continue where you left off" startup). Default true. */
+    restoreTabs?: boolean;
     lastNav: { length: number; index: number };
     lastPointerDownAt: number;
 };
@@ -174,7 +176,7 @@ export class TabManager {
         this.win = opts.win;
         this.shell = opts.win.webContents;
         this.ready = new Promise((resolve) => { this.readyResolve = resolve; });
-        const stored = opts.storeFile ? readStore(opts.storeFile) : null;
+        const stored = opts.storeFile && opts.restoreTabs !== false ? readStore(opts.storeFile) : null;
         this.tabs = stored ?? defaultTabs(opts.kind.incognito, newId, opts.kind.initialUrl);
         this.loadedFromStore = !!stored;
         const [width, height] = this.win.getContentSize();
@@ -619,6 +621,7 @@ export class TabManager {
             this.destroyDevtools(tabId);
             this.win.contentView.removeChildView(entry.view);
             if (this.tab(tabId)) {
+        case "savePage": void this.savePage(page); break;
                 this.errors.set(tabId, { kind: "crash" });
                 this.patch(tabId, { isLoading: false });
             }
@@ -629,6 +632,22 @@ export class TabManager {
             // "background-tab" and, like Chrome, don't take focus.
             setImmediate(() => this.openFromPage(tabId, details.url, details.disposition));
             return { action: "deny" };
+    /** "Save page as…": the page as HTML (with its files) or as a PDF, where the user picks. */
+    private async savePage(page: Electron.WebContents) {
+        const name = (page.getTitle() || "page").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 80) || "page";
+        const result = await dialog.showSaveDialog(this.win, {
+            defaultPath: `${name}.html`,
+            filters: [{ name: "Web page (HTML)", extensions: ["html"] }, { name: "PDF", extensions: ["pdf"] }],
+        });
+        if (result.canceled || !result.filePath || page.isDestroyed()) return;
+        try {
+            if (/\.pdf$/i.test(result.filePath)) await fsp.writeFile(result.filePath, await page.printToPDF({}));
+            else await page.savePage(result.filePath, "HTMLComplete");
+        } catch (error) {
+            console.warn("[Tabs] Could not save the page.", error);
+        }
+    }
+
         });
 
         wc.on("did-start-loading", () => {

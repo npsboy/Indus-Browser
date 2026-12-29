@@ -585,6 +585,15 @@ export class HistoryStore {
         this.markDirty();
     }
 
+    /** Forgets the visits at or after `since` (ms); returns how many went. */
+    removeSince(since: number): number {
+        const before = this.entries.length;
+        this.entries = this.entries.filter((e) => e.visitedAt < since);
+        const removed = before - this.entries.length;
+        if (removed) this.markDirty();
+        return removed;
+    }
+
     private markDirty(): void {
         if (!this.file) return;
         this.dirty = true;

@@ -34,7 +34,21 @@ declare global {
   type HistoryChange =
     | { type: 'add'; entry: BrowsingHistoryEntry }
     | { type: 'title'; url: string; title: string }
-    | { type: 'clear' };
+    | { type: 'clear' }
+    | { type: 'reset'; entries: BrowsingHistoryEntry[] };
+
+  type DownloadRecord = {
+    id: string; filename: string; url: string; path: string;
+    totalBytes: number; receivedBytes: number;
+    state: 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
+    startedAt: number;
+  };
+  type DownloadChange = { type: 'upsert'; record: DownloadRecord } | { type: 'remove'; id: string } | { type: 'reset'; records: DownloadRecord[] };
+  type Bookmark = { id: string; url: string; title: string; createdAt: number };
+  type BookmarkChange = { type: 'add' | 'update'; bookmark: Bookmark } | { type: 'remove'; id: string };
+  type ShortcutRecord = { id: string; url: string; title: string; hidden: boolean };
+  type MemoryNote = { id: string; text: string; createdAt: number };
+  type MemoryChange = { type: 'add' | 'update'; note: MemoryNote } | { type: 'remove'; id: string } | { type: 'clear' };
 
   type SearchEngine = "google" | "duckduckgo" | "brave" | "bing" | "startpage";
 
@@ -142,7 +156,15 @@ declare global {
     close: (tabId: string) => void;
     closeOthers: (keepId: string, onlyToRight: boolean) => void;
     reopenClosed: () => string | null;
-    reorder: (order: string[]) => void;
+    reorder: (order: string[], movedId?: string, groupId?: string | null) => void;
+    groupCreate: (tabIds: string[], id?: string) => void;
+    groupAdd: (tabId: string, groupId: string, index?: number) => void;
+    groupRemove: (tabId: string) => void;
+    groupUpdate: (groupId: string, patch: { name?: string; color?: TabGroupColor; collapsed?: boolean }) => void;
+    groupMove: (groupId: string, beforeId: string | null) => void;
+    groupUngroup: (groupId: string) => void;
+    groupClose: (groupId: string) => void;
+    groupNewTab: (groupId: string, id?: string) => void;
     navigate: (tabId: string, url: string, focusPage?: boolean) => void;
     commitUrl: (tabId: string, url: string) => void;
     back: (tabId: string) => void;

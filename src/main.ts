@@ -1,18 +1,20 @@
-import { app, BrowserWindow, clipboard, session, shell, webContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, session, shell, webContents } from "electron";
 import path from "path";
 import { ipcMain } from "electron";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { createAgentRuntime, type AgentRunResult, type AgentRuntime, type AgentTabBridge } from "./agent/agent";
 import { sanitizeChatContext, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
-import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
+import { resetSettings, applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
 import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
 import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from "./agent/approvalTypes";
 import { streamChatReply } from "./chatStream";
 import { chatToolsFor, parseChatActiveTab, type ChatActiveTab, type ChatToolContext } from "./chatReadPage";
 import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
+import { ListStore, memoryPromptSection, newId, parseBookmark, parseDownload, parseMemoryNote, MAX_MEMORY_NOTE, type Bookmark, type DownloadRecord, type MemoryNote, type ShortcutRecord, parseShortcut } from "./localStores";
+import { setAgentMemoryProvider } from "./agent/agent";
 import { HistoryStore, isValidSessionId, SessionStore, type SessionStatus, type SessionStoreEvent } from "./sessionStore";
 import { chatHistoryFor, chatTurnsSinceAgent, isSessionMode, routeSwitchNotice, withChatMarker, withoutRepeatedTask, withViewMode, type ChatTurn, type SessionMode } from "./sessionMessages";
 import { allTabPages, isTabPage, shellOfView, viewRole } from "./pageRegistry";
@@ -43,11 +45,11 @@ const conversantPrompt = readFileSync(path.join(__dirname, "agent/prompts/conver
  * Turns a chat request from the UI ({ agentRole, messages, imageUrl? }) into an
  * OpenRouter request body. The conversant gets its system prompt in front.
  */
-function chatPayload(payload: any, stream: boolean) {
+function chatPayload(payload: any, stream: boolean, incognito = false) {
     const messages: LlmMessage[] = Array.isArray(payload?.messages) ? payload.messages : [];
     return {
         messages: buildMessages(
-            payload?.agentRole === "conversant" ? [{ role: "system", content: conversantPrompt }, ...messages] : messages,
+            payload?.agentRole === "conversant" ? [{ role: "system", content: conversantPrompt + memoryText(incognito) }, ...messages] : messages,
             typeof payload?.imageUrl === "string" ? payload.imageUrl : undefined
         ),
         ...(stream ? { stream: true } : {}),
@@ -172,6 +174,7 @@ function resolveShortcut(input: Electron.Input): ShortcutCommand | null {
         switch (key) {
         case "f5": return { name: input.shift ? "hard-reload" : "reload" };
         case "f12": return { name: "devtools" };
+        case "f11": return { name: "fullscreen" };
         case "f6": return { name: "focus-address" };
         case "f3": return { name: input.shift ? "find-prev" : "find-next", repeatable: true };
         case "escape": return { name: "escape" };
@@ -204,11 +207,15 @@ function resolveShortcut(input: Electron.Input): ShortcutCommand | null {
     case "l": return { name: "focus-address" };
     case "h": return { name: "history" };
     case "n": return input.shift ? { name: "new-incognito-window" } : null;
+    case "d": return input.shift ? null : { name: "bookmark" };
+    case "p": return input.shift ? null : { name: "print" };
+    case "s": return input.shift ? null : { name: "save-page" };
+    case "o": return input.shift ? { name: "bookmarks" } : null;
     case "tab": return { name: input.shift ? "prev-tab" : "next-tab", repeatable: true };
     case "pagedown": return { name: "next-tab", repeatable: true };
     case "pageup": return { name: "prev-tab", repeatable: true };
+    case "j": return input.shift ? { name: "devtools", arg: 0 } : { name: "downloads" };
     case "i":
-    case "j":
     case "c": return input.shift ? { name: "devtools", arg: key === "c" ? 1 : 0 } : null;
     case "delete": return input.shift ? { name: "site-data" } : null;
     default: return null;
@@ -248,9 +255,33 @@ function attachShortcutHandler(contents: Electron.WebContents) {
 
 const downloadSessions = new WeakSet<Electron.Session>();
 
+/** Downloads still in progress, so the Downloads page can pause, resume or cancel them. */
+const liveDownloads = new Map<string, Electron.DownloadItem>();
+
+function sendDownloadChange(change: unknown) {
+    for (const shell of shellsOfKind(false)) shell.send("downloads:changed", change);
+}
+
+const downloadRecordOf = (item: Electron.DownloadItem, record: DownloadRecord): DownloadRecord => ({
+    ...record,
+    filename: path.basename(item.getSavePath() || record.filename),
+    path: item.getSavePath() || record.path,
+    totalBytes: item.getTotalBytes(),
+    receivedBytes: item.getReceivedBytes(),
+});
+
+/** `name` made unique inside `dir` ("a.pdf" -> "a (1).pdf"). */
+function uniqueFilePath(dir: string, name: string): string {
+    const ext = path.extname(name);
+    const base = path.basename(name, ext);
+    let candidate = path.join(dir, name);
+    for (let n = 1; existsSync(candidate) && n < 1000; n++) candidate = path.join(dir, `${base} (${n})${ext}`);
+    return candidate;
+}
+
 // Pages download through their window's browsing partition (persist:indus-browser,
 // or an incognito one), not the shell's own session.
-function setupDownloads(downloadSession: Electron.Session) {
+function setupDownloads(downloadSession: Electron.Session, incognito: boolean) {
     if (downloadSessions.has(downloadSession)) return;
     downloadSessions.add(downloadSession);
     downloadSession.on("will-download", (_event, item, initiator) => {
@@ -260,16 +291,41 @@ function setupDownloads(downloadSession: Electron.Session) {
         const send = (channel: string, info: unknown) => {
             if (shell && !shell.isDestroyed()) shell.send(channel, info);
         };
+
+        // Unless the user wants to be asked where to save, it goes straight into the downloads folder.
+        const { askWhere, folder } = getSettings().downloads;
+        if (!askWhere) {
+            const dir = folder && existsSync(folder) ? folder : app.getPath("downloads");
+            item.setSavePath(uniqueFilePath(dir, item.getFilename()));
+        }
+
+        let record: DownloadRecord = {
+            id, filename: item.getFilename(), url: item.getURL().slice(0, 2000), path: item.getSavePath(),
+            totalBytes: item.getTotalBytes(), receivedBytes: 0, state: "progressing", startedAt: Date.now(),
+        };
+        const track = !incognito && downloadStore;
+        if (track) { downloadStore.add(record); sendDownloadChange({ type: "upsert", record }); }
+        liveDownloads.set(id, item);
         send("browser:download-started", { id, filename: item.getFilename() });
 
+        let lastSent = 0;
         item.on("updated", (_updatedEvent, state) => {
-            if (state !== "progressing" || item.isPaused()) return;
+            const paused = item.isPaused();
+            record = downloadRecordOf(item, { ...record, state: state === "interrupted" ? "interrupted" : paused ? "paused" : "progressing" });
+            if (track) {
+                downloadStore.update(id, record);
+                if (Date.now() - lastSent > 250 || paused) { lastSent = Date.now(); sendDownloadChange({ type: "upsert", record }); }
+            }
+            if (state !== "progressing" || paused) return;
             const total = item.getTotalBytes();
             const percent = total > 0 ? Math.round((item.getReceivedBytes() / total) * 100) : null;
             send("browser:download-progress", { id, percent });
         });
 
         item.once("done", (_doneEvent, state) => {
+            liveDownloads.delete(id);
+            record = downloadRecordOf(item, { ...record, state: state === "completed" ? "completed" : state === "cancelled" ? "cancelled" : "interrupted" });
+            if (track) { downloadStore.update(id, record); sendDownloadChange({ type: "upsert", record }); }
             send("browser:download-done", {
                 id,
                 success: state === "completed",
@@ -279,11 +335,18 @@ function setupDownloads(downloadSession: Electron.Session) {
     });
 }
 
+/** A regular window's first page when its tabs aren't restored: the home page, if that's the startup choice. */
+function startupHome(requested?: string): string | undefined {
+    if (isHttpUrl(requested)) return requested;
+    const { startup, homePage } = getSettings();
+    return startup === "home" && homePage ? homePage : undefined;
+}
+
 function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     const incognito = Boolean(opts.incognito);
     const config: WindowConfig = incognito
         ? { incognito, partition: incognitoWebPartition(), initialUrl: isHttpUrl(opts.initialUrl) ? opts.initialUrl : undefined }
-        : { incognito, partition: BROWSER_PARTITION };
+        : { incognito, partition: BROWSER_PARTITION, initialUrl: startupHome(opts.initialUrl) };
 
     const win = new BrowserWindow({
         width: 1200,
@@ -308,7 +371,7 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
     // Registered before loadURL: the preload asks for it synchronously.
     const shellId = win.webContents.id;
     windowConfigs.set(shellId, config);
-    setupDownloads(session.fromPartition(config.partition));
+    setupDownloads(session.fromPartition(config.partition), incognito);
     setupShields(session.fromPartition(config.partition));
     if (incognito) {
         manageSession(session.fromPartition(config.partition));
@@ -333,6 +396,7 @@ function createWindow(opts: { incognito?: boolean; initialUrl?: string } = {}) {
         isAgentRunning: (sessionId) => !!agentSlots.get(sessionId)?.currentRun,
         // Incognito tabs live only in memory, for the life of the window.
         storeFile: incognito ? undefined : path.join(app.getPath("userData"), "tabs.json"),
+        restoreTabs: !incognito && !isEvalMode() && getSettings().startup === "restore",
     });
     tabManagers.set(shellId, tabs);
 
@@ -427,6 +491,11 @@ ipcMain.on('close-window', (event) => {
     if (win) win.close();
 });
 
+ipcMain.on('window:toggle-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win) win.setFullScreen(!win.isFullScreen());
+});
+
 ipcMain.handle('window:is-maximized', (event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
 });
@@ -483,7 +552,7 @@ ipcMain.on('tabs:find', (event, tabId: string, query: string, forward: boolean, 
     tabsFor(event.sender)?.find(str(tabId), str(query), forward !== false, !!findNext);
 });
 ipcMain.on('tabs:stop-find', (event, tabId: string) => tabsFor(event.sender)?.stopFind(str(tabId)));
-const PAGE_COMMANDS = new Set<PageCommand>(["copy", "cut", "paste", "undo", "redo", "selectAll", "print", "replaceMisspelling", "copyImageAt", "downloadURL"]);
+const PAGE_COMMANDS = new Set<PageCommand>(["copy", "cut", "paste", "undo", "redo", "selectAll", "print", "replaceMisspelling", "copyImageAt", "downloadURL", "savePage"]);
 ipcMain.on('tabs:page-command', (event, tabId: string, command: PageCommand, arg?: unknown) => {
     if (PAGE_COMMANDS.has(command)) tabsFor(event.sender)?.pageCommand(str(tabId), command, arg);
 });
@@ -660,6 +729,17 @@ ipcMain.on('show-item-in-folder', (_event, filePath: string) => {
 
 // Stop / pause / resume act on one conversation's agent; the others keep going.
 ipcMain.on('agent:stop', (_event, sessionId: string) => {
+ipcMain.handle('settings:reset', () => {
+    const next = resetSettings();
+    broadcastSettings();
+    return next;
+});
+
+ipcMain.handle('app:about', () => ({
+    version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
+    userData: app.getPath("userData"),
+}));
+
     stopAgentRun(sessionId);
 });
 
@@ -686,7 +766,7 @@ ipcMain.on('agent:resume', (event, sessionId: string) => {
 
 ipcMain.handle('chat-request', async (_event, payload) => {
     try {
-        return await postChat(payload?.agentRole, chatPayload(payload, false));
+        return await postChat(payload?.agentRole, chatPayload(payload, false, !!configFor(_event.sender)?.incognito));
     } catch (error: any) {
         return { error: true, status: 0, text: error.message };
     }
@@ -717,7 +797,7 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const incognito = !!configFor(sender)?.incognito;
     // The agent drives the regular window only.
     const browserTask = payload?.browserTask === true && !incognito;
-    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab, { browserTask }) : [];
+    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab, { browserTask, remember: !incognito && getSettings().memoryEnabled }) : [];
     const approvals = new Map<string, (decision: ApprovalDecision) => void>();
     pendingChatApprovals.set(requestId, approvals);
     const denyAll = () => { for (const answer of [...approvals.values()]) answer("deny"); };
@@ -747,8 +827,9 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     try {
         const result = await streamChatReply({
             role: payload?.agentRole,
-            body: chatPayload(payload, true),
+            body: chatPayload(payload, true, incognito),
             tools,
+        ...rememberFor(incognito),
             ctx,
             onDelta: (delta) => send(chunkChannel, delta),
             stillWanted: () => !sender.isDestroyed(),
@@ -1069,8 +1150,12 @@ app.on("before-quit", (event) => {
     if (storesFlushed || !sessionStore) return;
     event.preventDefault();
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000));
-    void Promise.race([Promise.all([sessionStore.flush(), historyStore.flush()]), timeout]).finally(() => {
+    void Promise.race([Promise.all([sessionStore.flush(), historyStore.flush(), downloadStore.flush(), bookmarkStore.flush(), memoryStore.flush(), shortcutStore.flush()]), timeout]).finally(() => {
         storesFlushed = true;
+let downloadStore: ListStore<DownloadRecord>;
+let bookmarkStore: ListStore<Bookmark>;
+let memoryStore: ListStore<MemoryNote>;
+let shortcutStore: ListStore<ShortcutRecord>;
         app.quit();
     });
 });
@@ -1078,9 +1163,19 @@ app.on("before-quit", (event) => {
 /** The app UIs of the regular (or the incognito) windows. */
 function shellsOfKind(incognito: boolean): Electron.WebContents[] {
     const out: Electron.WebContents[] = [];
+    const listStore = <T extends { id: string }>(name: string, cap: number, parse: (raw: unknown) => T | null) =>
+        new ListStore<T>({ file: persist ? path.join(userData, name) : null, cap, parse });
+    downloadStore = listStore("downloads.json", 500, parseDownload);
+    bookmarkStore = listStore("bookmarks.json", 5000, parseBookmark);
+    memoryStore = listStore("memory.json", 100, parseMemoryNote);
+    shortcutStore = listStore("shortcuts.json", 300, parseShortcut);
     for (const [id, config] of windowConfigs) {
         if (config.incognito !== incognito) continue;
         const contents = webContents.fromId(id);
+        downloadStore.load();
+        bookmarkStore.load();
+        memoryStore.load();
+        shortcutStore.load();
         if (contents && !contents.isDestroyed()) out.push(contents);
     }
     return out;
@@ -1334,10 +1429,11 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
         const history = chatHistoryFor(sessionStore.messages(sessionId));
         const result = await streamChatReply({
             role: "conversant",
-            body: chatPayload({ agentRole: "conversant", messages: history, imageUrl }, true),
-            tools: chatToolsFor(activeTab, { browserTask: !incognito }),
+            body: chatPayload({ agentRole: "conversant", messages: history, imageUrl }, true, incognito),
+            tools: chatToolsFor(activeTab, { browserTask: !incognito, remember: !incognito && getSettings().memoryEnabled }),
             ctx,
             onDelta: (delta) => sendToSessionShells(sessionId, "sessions:stream", delta),
+            ...rememberFor(incognito),
             stillWanted: () => sessionStore.has(sessionId),
             signal: controller.signal,
         });
@@ -1416,4 +1512,227 @@ ipcMain.on("history:clear", (event) => {
     if (!isRegularShell(event.sender)) return;
     historyStore.clear();
     sendHistoryChange({ type: "clear" });
+});
+
+
+// ---- Memory (what the user told the browser about themselves) -------------------------
+// Notes are given to the chat and the agent as part of their prompts; never in incognito.
+
+/** The memory section of a prompt ("" when memory is off, empty, or the window is incognito). */
+function memoryText(incognito: boolean): string {
+    if (incognito || !memoryStore || !getSettings().memoryEnabled) return "";
+    return memoryPromptSection(memoryStore.list());
+}
+
+/** The chat tool context's `remember`: saves a note, where saving is allowed. */
+function rememberFor(incognito: boolean): { remember?: (text: string) => string } {
+    if (incognito || !getSettings().memoryEnabled) return {};
+    return {
+        remember: (text: string) => {
+            const body = text.replace(/\s+/g, " ").trim().slice(0, MAX_MEMORY_NOTE);
+            if (!body) return "Nothing to remember: the note was empty.";
+            if (memoryStore.list().some((n) => n.text.toLowerCase() === body.toLowerCase())) return "Already remembered.";
+            const note = memoryStore.add({ id: newId(), text: body, createdAt: Date.now() });
+            sendLocalChange("memory:changed", { type: "add", note });
+            return `Saved to the user's memory: "${body}". Tell them briefly that you'll remember it.`;
+        },
+    };
+}
+
+setAgentMemoryProvider(() => memoryText(false));
+
+/** Local data (memory, bookmarks, downloads) belongs to regular windows only. */
+function sendLocalChange(channel: string, change: unknown) {
+    for (const shell of shellsOfKind(false)) shell.send(channel, change);
+}
+
+ipcMain.handle("memory:list", (event) => (isRegularShell(event.sender) ? memoryStore.list() : []));
+
+ipcMain.handle("memory:add", (event, text: unknown) => {
+    if (!isRegularShell(event.sender) || typeof text !== "string") return null;
+    const body = text.replace(/\s+/g, " ").trim().slice(0, MAX_MEMORY_NOTE);
+    if (!body) return null;
+    const note = memoryStore.add({ id: newId(), text: body, createdAt: Date.now() });
+    sendLocalChange("memory:changed", { type: "add", note });
+    return note;
+});
+
+ipcMain.on("memory:update", (event, id: unknown, text: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string" || typeof text !== "string") return;
+    const body = text.replace(/\s+/g, " ").trim().slice(0, MAX_MEMORY_NOTE);
+    if (!body) return;
+    const note = memoryStore.update(id, { text: body });
+    if (note) sendLocalChange("memory:changed", { type: "update", note });
+});
+
+ipcMain.on("memory:remove", (event, id: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string") return;
+    if (memoryStore.remove(id)) sendLocalChange("memory:changed", { type: "remove", id });
+});
+
+ipcMain.on("memory:clear", (event) => {
+    if (!isRegularShell(event.sender)) return;
+    memoryStore.clear();
+    sendLocalChange("memory:changed", { type: "clear" });
+});
+
+// ---- Bookmarks ---------------------------------------------------------------------------
+
+ipcMain.handle("bookmarks:list", (event) => (isRegularShell(event.sender) ? bookmarkStore.list() : []));
+
+ipcMain.handle("bookmarks:add", (event, url: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender) || !isHttpUrl(url)) return null;
+    const existing = bookmarkStore.list().find((b) => b.url === url);
+    if (existing) return existing;
+    const bookmark = bookmarkStore.add({
+        id: newId(), url: url.slice(0, 2000), createdAt: Date.now(),
+        title: (typeof title === "string" && title.trim() ? title : url).slice(0, 300),
+    });
+    sendLocalChange("bookmarks:changed", { type: "add", bookmark });
+    return bookmark;
+});
+
+ipcMain.on("bookmarks:rename", (event, id: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string" || typeof title !== "string" || !title.trim()) return;
+    const bookmark = bookmarkStore.update(id, { title: title.trim().slice(0, 300) });
+    if (bookmark) sendLocalChange("bookmarks:changed", { type: "update", bookmark });
+});
+
+ipcMain.on("bookmarks:remove", (event, id: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string") return;
+    if (bookmarkStore.remove(id)) sendLocalChange("bookmarks:changed", { type: "remove", id });
+});
+
+// ---- Downloads page ----------------------------------------------------------------------
+
+ipcMain.handle("downloads:list", (event) => (isRegularShell(event.sender) ? downloadStore.list() : []));
+
+ipcMain.on("downloads:action", (event, id: unknown, action: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string") return;
+    const live = liveDownloads.get(id);
+    const record = downloadStore.get(id);
+    if (action === "pause") live?.pause();
+    else if (action === "resume") { if (live?.canResume()) live.resume(); }
+    else if (action === "cancel") live?.cancel();
+    else if (action === "open" && record?.state === "completed" && record.path) void shell.openPath(record.path);
+    else if (action === "show" && record?.path) shell.showItemInFolder(record.path);
+    else if (action === "remove" && !live) {
+        if (downloadStore.remove(id)) sendLocalChange("downloads:changed", { type: "remove", id });
+    }
+});
+
+/** Removes every finished download from the list (the files stay on disk). */
+ipcMain.on("downloads:clear", (event) => {
+    if (!isRegularShell(event.sender)) return;
+    downloadStore.removeWhere((d) => !liveDownloads.has(d.id));
+    sendLocalChange("downloads:changed", { type: "reset", records: downloadStore.list() });
+});
+
+ipcMain.handle("downloads:choose-folder", async (event) => {
+    if (!isRegularShell(event.sender)) return null;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = { properties: ["openDirectory", "createDirectory"], defaultPath: getSettings().downloads.folder || app.getPath("downloads") };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? null : result.filePaths[0] ?? null;
+});
+
+// ---- Clear browsing data -----------------------------------------------------------------
+
+type ClearRequest = { since?: unknown; history?: unknown; downloads?: unknown; chats?: unknown; cookies?: unknown; cache?: unknown };
+
+ipcMain.handle("data:clear", async (event, request: ClearRequest) => {
+    if (!isRegularShell(event.sender)) return;
+    const since = typeof request?.since === "number" && request.since > 0 ? request.since : 0;
+    if (request?.history === true) {
+        if (since) { if (historyStore.removeSince(since)) sendHistoryChange({ type: "reset", entries: historyStore.list() }); }
+        else { historyStore.clear(); sendHistoryChange({ type: "clear" }); }
+    }
+    if (request?.downloads === true) {
+        downloadStore.removeWhere((d) => !liveDownloads.has(d.id) && d.startedAt >= since);
+        sendLocalChange("downloads:changed", { type: "reset", records: downloadStore.list() });
+    }
+    if (request?.chats === true) deleteSessions(false, since);
+    // The browser can only clear cookies and the cache as a whole, not by time.
+    const ses = browsingSessionFor(event.sender);
+    if (request?.cookies === true) {
+        await ses.clearStorageData();
+        await ses.cookies.flushStore();
+    }
+    if (request?.cache === true) {
+        await ses.clearCache();
+        await ses.clearCodeCaches({});
+    }
+});
+
+/** Deletes every sidebar conversation of the regular (or incognito) windows, newer than `since`. */
+function deleteSessions(incognito: boolean, since = 0) {
+    for (const info of sessionStore.list(incognito)) {
+        if (since && (info.updatedAt ?? 0) < since) continue;
+        stopAgentRun(info.id, { announce: false });
+        agentSlots.delete(info.id);
+        sessionChats.get(info.id)?.abort();
+        sessionStore.remove(info.id);
+    }
+}
+
+ipcMain.on("sessions:delete-all", (event) => {
+    const config = configFor(event.sender);
+    if (config) deleteSessions(config.incognito);
+});
+
+// ---- New Tab shortcuts ---------------------------------------------------------------------
+
+const cleanShortcut = (url: unknown, title: unknown): { url: string; title: string } | null => {
+    if (typeof url !== "string") return null;
+    const text = url.trim();
+    let parsed: URL;
+    try {
+        parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { url: parsed.toString(), title: typeof title === "string" ? title.trim().slice(0, 60) : "" };
+};
+
+const sendShortcuts = () => sendLocalChange("shortcuts:changed", shortcutStore.list());
+
+ipcMain.handle("shortcuts:list", (event) => (isRegularShell(event.sender) ? shortcutStore.list() : []));
+
+ipcMain.handle("shortcuts:add", (event, url: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender)) return null;
+    const clean = cleanShortcut(url, title);
+    if (!clean) return null;
+    const record = shortcutStore.add({ id: newId(), ...clean, hidden: false });
+    sendShortcuts();
+    return record;
+});
+
+ipcMain.handle("shortcuts:update", (event, id: unknown, url: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string") return null;
+    const clean = cleanShortcut(url, title);
+    if (!clean) return null;
+    const record = shortcutStore.update(id, clean);
+    if (record) sendShortcuts();
+    return record;
+});
+
+ipcMain.on("shortcuts:remove", (event, id: unknown) => {
+    if (!isRegularShell(event.sender) || typeof id !== "string") return;
+    if (shortcutStore.remove(id)) sendShortcuts();
+});
+
+/** Hides a suggested (most visited) site from the New Tab page. */
+ipcMain.on("shortcuts:hide-site", (event, url: unknown) => {
+    if (!isRegularShell(event.sender)) return;
+    const clean = cleanShortcut(url, "");
+    if (!clean) return;
+    shortcutStore.add({ id: newId(), url: clean.url, title: "", hidden: true });
+    sendShortcuts();
+});
+
+ipcMain.on("shortcuts:reset", (event) => {
+    if (!isRegularShell(event.sender)) return;
+    shortcutStore.clear();
+    sendShortcuts();
 });

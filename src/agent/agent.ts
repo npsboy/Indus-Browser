@@ -182,6 +182,12 @@ export type AgentRuntime = {
  * Creates one agent. Each sidebar conversation gets its own, so several can run at once,
  * each in its own tab, with its own transcript (which holds its notepad and checklist).
  */
+/** The user's saved memory notes as a prompt section ("" when none or off); set by main.ts. */
+let memoryProvider: () => string = () => "";
+export function setAgentMemoryProvider(provider: () => string): void {
+    memoryProvider = provider;
+}
+
 export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     const { emit, tabs, approvals } = options;
     let pendingFetchAbortController: AbortController | null = null;
@@ -503,7 +509,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
      */
     async function callModel(role: AgentRole) {
         const data = await postJson(role, {
-            messages: buildMessages(toLlmMessages(transcript, agentPrompt)),
+            messages: buildMessages(toLlmMessages(transcript, agentPrompt + memoryProvider())),
             tools: TOOL_REGISTRY.specs,
             // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
             // write even the user-facing final_answer text as JSON.) Anthropic models via OpenRouter

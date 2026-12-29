@@ -12,12 +12,14 @@ export const NEW_TAB_URL = "indus://newtab";
 export const HISTORY_URL = "indus://history";
 export const COOKIES_URL = "indus://cookies";
 export const SETTINGS_URL = "indus://settings";
+export const DOWNLOADS_URL = "indus://downloads";
+export const BOOKMARKS_URL = "indus://bookmarks";
 
 export const isNewTabUrl = (url: string) => url === NEW_TAB_URL;
 
 /** Pages the renderer draws itself; every other URL is loaded in the tab's page view. */
 export function isInternalUrl(url: string) {
-    return isNewTabUrl(url) || url.startsWith("indus://chat") || url === HISTORY_URL || url.startsWith(COOKIES_URL) || url === SETTINGS_URL;
+    return isNewTabUrl(url) || url.startsWith("indus://chat") || url === HISTORY_URL || url.startsWith(COOKIES_URL) || url === SETTINGS_URL || url.startsWith(`${SETTINGS_URL}#`) || url === DOWNLOADS_URL || url === BOOKMARKS_URL;
 }
 
 export type TabData = {
@@ -62,11 +64,7 @@ export function makeTab(id: string, url: string, isActive: boolean): TabData {
 
 /** A regular window's first-run tabs; an incognito window starts with one (a New Tab, or the link it was opened for). */
 export function defaultTabs(incognito: boolean, makeId: () => string, initialUrl?: string): TabData[] {
-    if (incognito) return [makeTab(makeId(), initialUrl ?? NEW_TAB_URL, true)];
-    return [
-        { id: "1Kw345fg178", url: "https://example.com", isActive: false, title: "Example", faviconUrl: null, isLoading: false, history: ["https://example.com"], historyIndex: 0 },
-        { id: "2witsnghfiw", url: "https://github.com", isActive: true, title: "GitHub", faviconUrl: null, isLoading: false, history: ["https://github.com"], historyIndex: 0 },
-    ];
+    return [makeTab(makeId(), initialUrl ?? NEW_TAB_URL, true)];
 }
 
 /** Restores a saved tab list, dropping anything malformed. Exactly one tab ends up active. */
