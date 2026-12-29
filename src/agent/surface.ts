@@ -26,6 +26,11 @@ export type AgentTabBridge = {
     /** Makes an open tab showing `url` the agent's tab. False if there's none it may use. */
     switchToTab(url: string): Promise<boolean>;
     listTabs(): Promise<AgentTabInfo[]>;
+    /**
+     * Closes tab number `tab` (1-based, as listed to the agent). Only tabs in the agent's own
+     * group may be closed. Returns what happened, to show the agent.
+     */
+    closeTab(tab: number): Promise<string>;
 };
 
 /** The agent's tab was closed under it; retrying won't help. */

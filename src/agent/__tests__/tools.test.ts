@@ -37,10 +37,10 @@ function mistake(registry: ToolRegistry, name: string, args: unknown): string {
 
 const LABEL_TOOL_NAMES = [
     "click", "type", "fill", "select_option", "view", "keypress", "navigate",
-    "scroll", "wait", "request_takeover", "warn", "write_notes", "plan", "read_page", "final_answer",
+    "close_tab", "scroll", "wait", "request_takeover", "warn", "write_notes", "plan", "read_page", "final_answer",
 ];
 const GRID_TOOL_NAMES = [
-    "click", "type", "keypress", "navigate", "scroll", "wait", "request_takeover", "warn",
+    "click", "type", "keypress", "navigate", "close_tab", "scroll", "wait", "request_takeover", "warn",
     "write_notes", "plan", "read_page", "final_answer",
 ];
 
@@ -228,6 +228,11 @@ test("navigate: a new tab unless new_tab is false", () => {
     assert.deepEqual(label("navigate", { url: "x", new_tab: "false" }), { type: "agent:navigate", url: "x", newTab: false });
 });
 
+test("close_tab: the tab number from the Open tabs list", () => {
+    assert.deepEqual(label("close_tab", { tab: 3 }), { type: "agent:close_tab", tab: 3 });
+    assert.deepEqual(label("close_tab", { tab: "2" }), { type: "agent:close_tab", tab: 2 });
+});
+
 test("scroll: direction and amount become wheel deltas (Electron convention: positive = up/left)", () => {
     assert.deepEqual(label("scroll", { direction: "down" }), { type: "agent:scroll", x: 500, y: 400, deltaX: 0, deltaY: -600 });
     assert.deepEqual(label("scroll", { direction: " UP ", amount: "0.5" }), { type: "agent:scroll", x: 500, y: 400, deltaX: 0, deltaY: 400 });
@@ -268,7 +273,7 @@ test("each tool's kind decides how the loop runs it", () => {
     const kinds = Object.fromEntries(LABEL_MODE_REGISTRY.tools.map(t => [t.name, t.kind]));
     assert.deepEqual(kinds, {
         click: "action", type: "action", fill: "action", select_option: "action", keypress: "action",
-        navigate: "action", scroll: "action", wait: "action",
+        navigate: "action", close_tab: "action", scroll: "action", wait: "action",
         view: "meta", request_takeover: "meta", write_notes: "meta", plan: "meta", read_page: "meta",
         warn: "end", final_answer: "end",
     });

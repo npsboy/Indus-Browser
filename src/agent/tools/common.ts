@@ -72,6 +72,19 @@ export function navigateTool(texts: { url: string; newTab: string }): ToolDefini
     });
 }
 
+export function closeTabTool(): ToolDefinition {
+    return defineTool({
+        name: "close_tab",
+        kind: "action",
+        description: "Close one of the tabs you opened for this task (the tabs listed under \"Open tabs\" that are in your own tab group). Use it to tidy up tabs you no longer need. You can't close the user's other tabs, nor your last tab.",
+        schema: z.object({
+            tab: num("The tab's number from the \"Open tabs\" list, e.g. 3 for \"Tab 3\"."),
+            note: noteField(),
+        }),
+        toCommand: a => ({ type: "agent:close_tab", tab: Math.round(a.tab) }),
+    });
+}
+
 export function waitTool(): ToolDefinition {
     return defineTool({
         name: "wait",

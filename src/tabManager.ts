@@ -1271,6 +1271,32 @@ export class TabManager {
         return this.tabs.map((t) => ({ id: t.id, url: t.url, title: t.title, isActive: t.isActive, isAgentTab: t.id === own }));
     }
 
+    /**
+     * The agent closes a tab (numbered as in its "Open tabs" list). Only tabs in the
+     * conversation's own group qualify, so the agent can't touch yours; closing its working tab
+     * moves it to a neighbour in the group, and its last tab stays.
+     */
+    private agentCloseTab(sessionId: string, number: number): string {
+        const target = this.tabs[number - 1];
+        if (!target) return `failed: there is no Tab ${number}`;
+        const group = this.groups.find((g) => g.sessionId === sessionId);
+        if (!group || target.groupId !== group.id) return `failed: Tab ${number} isn't one of your tabs (your tab group); only close tabs you opened for this task`;
+        const mine = this.tabs.filter((t) => t.groupId === group.id);
+        if (mine.length <= 1) return `failed: Tab ${number} is your only tab; navigate it somewhere instead`;
+        const title = target.title || target.url;
+        if (this.agentTabs.get(sessionId) === target.id) {
+            const at = mine.indexOf(target);
+            const next = mine[at + 1] ?? mine[at - 1];
+            const foreground = target.isActive;
+            this.agentTabs.set(sessionId, next.id);
+            this.close(target.id);
+            if (foreground) this.activate(next.id);
+            return `closed Tab ${number} (${title}); you are now working in ${next.title || next.url}`;
+        }
+        this.close(target.id);
+        return `closed Tab ${number} (${title})`;
+    }
+
     /** The bridge agent.ts uses for one conversation's agent. */
     agentBridge(sessionId: string): AgentTabBridge {
         const normalize = (u: string) => u.replace(/\/$/, "");
@@ -1302,6 +1328,7 @@ export class TabManager {
             listTabs: async () => this.agentListTabs(sessionId),
         };
     }
+            closeTab: async (number) => this.agentCloseTab(sessionId, number),
 
     // ---- Teardown --------------------------------------------------------------------
 

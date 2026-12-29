@@ -14,7 +14,7 @@ import { focusedOnTextField, pressKeyInBackground, scrollInBackground, typeInBac
 import type { ApprovalGate } from "./approvalGate";
 import type { ActiveSurface, AgentTabBridge } from "./surface";
 import type {
-    ActionCommand, ClickCommand, FillCommand, KeypressCommand, NavigateCommand, ScrollCommand, SelectCommand, TypeCommand, WaitCommand,
+    ActionCommand, ClickCommand, CloseTabCommand, FillCommand, KeypressCommand, NavigateCommand, ScrollCommand, SelectCommand, TypeCommand, WaitCommand,
 } from "./tools";
 
 // Action timing (PLAN.md 2.6). Tune against the benchmark (PLAN.md 2.10): time and success
@@ -498,6 +498,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return undefined;
     }
 
+    async function closeTab(cmd: CloseTabCommand): Promise<string | undefined> {
+        return tabs.closeTab(cmd.tab);
+    }
+
     async function scroll(cmd: ScrollCommand): Promise<string | undefined> {
         const webviewInfo = await getSurface();
         if (!webviewInfo) return;
@@ -607,6 +611,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         "agent:navigate": navigate,
         "agent:scroll": scroll,
         "agent:wait": wait,
+        "agent:close_tab": closeTab,
     };
 
     async function execute(cmd: ActionCommand, internal = false): Promise<ActionOutcome> {

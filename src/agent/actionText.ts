@@ -46,6 +46,7 @@ export function describeAction(cmd: ActionCommand, sensitiveLabels: ReadonlyMap<
                 : (cmd.deltaX < 0 ? "right" : "left");
             return `Scroll${dir ? ` ${dir}` : ""}${el ? ` in${el}` : ""}`;
         }
+        case "agent:close_tab": return `Close tab ${cmd.tab}`;
         case "agent:wait": return `Wait ${Math.round(cmd.seconds)}s`;
     }
 }

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createToolRegistry, defineTool, type LabelTarget, type ParseContext, type ToolDefinition } from "./registry";
 import { choice, optInt, optFlag, optNum, optText, text } from "./fields";
 import {
-    finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
+    closeTabTool, finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
     requestTakeoverTool, reasonField, riskField, riskOf, typeTool, waitTool, warnTool, writeNotesTool,
 } from "./common";
 
@@ -145,6 +145,7 @@ export const LABEL_MODE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         url: "The URL to navigate to. Use an existing tab's url to switch to it, or \"back\" to go back.",
         newTab: "Whether to open the URL in a new tab.",
     }),
+    closeTabTool(),
     scroll,
     waitTool(),
     requestTakeoverTool(),

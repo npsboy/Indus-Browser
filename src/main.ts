@@ -1019,6 +1019,7 @@ function agentTabsFor(sessionId: string): AgentTabBridge {
         navigate: async (url) => { await bridge()?.navigate(url); },
         switchToTab: async (url) => (await bridge()?.switchToTab(url)) === true,
         listTabs: async () => (await bridge()?.listTabs()) ?? [],
+        closeTab: async (tab) => (await bridge()?.closeTab(tab)) ?? "failed: no browser window",
     };
 }
 

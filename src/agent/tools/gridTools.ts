@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createToolRegistry, defineTool, type ToolDefinition } from "./registry";
 import { optText, text, toNumberIfFinite } from "./fields";
 import {
-    finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
+    closeTabTool, finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
     reasonField, requestTakeoverTool, riskField, riskOf, typeTool, waitTool, warnTool, writeNotesTool,
 } from "./common";
 import { clampClickCount } from "./labelTools";
@@ -109,6 +109,7 @@ export const GRID_MODE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         url: "The URL to navigate to. Use an existing tab's url to navigate to it. return \"back\" if you want to go back.",
         newTab: "Whether to open the URL in a new tab or not.",
     }),
+    closeTabTool(),
     scroll,
     waitTool(),
     requestTakeoverTool(),

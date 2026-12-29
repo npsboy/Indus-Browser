@@ -30,11 +30,13 @@ export type NavigateCommand = Risky & { type: "agent:navigate"; url: string; new
 /** x/y and the deltas are surface pixels; deltas use Electron's mouseWheel convention (positive = up/left). */
 export type ScrollCommand = { type: "agent:scroll"; x: number; y: number; deltaX: number; deltaY: number; element?: string };
 export type WaitCommand = { type: "agent:wait"; seconds: number };
+/** `tab` is the 1-based number from the agent's "Open tabs" list. */
+export type CloseTabCommand = { type: "agent:close_tab"; tab: number };
 
 /** Page actions: they pass the approval gate and run in the executor, then the page is left to settle. */
 export type ActionCommand =
     | ClickCommand | TypeCommand | FillCommand | SelectCommand
-    | KeypressCommand | NavigateCommand | ScrollCommand | WaitCommand;
+    | KeypressCommand | NavigateCommand | ScrollCommand | WaitCommand | CloseTabCommand;
 
 export type NotesMode = "append" | "replace" | "edit";
 export type WriteNotesCommand = { type: "agent:write_notes"; text: string; mode: NotesMode; find?: string };
