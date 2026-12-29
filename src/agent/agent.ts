@@ -165,8 +165,11 @@ export type AgentRunResult = {
 export type AgentRuntime = {
     /** Runs `instruction` as the next request of the conversation, appended to its transcript. */
     run(instruction: string, options?: AgentRunOptions): Promise<AgentRunResult>;
-    /** Continues the transcript after a run ended resumable (no new request). */
-    resume(options?: { transcript?: AgentTranscript }): Promise<AgentRunResult>;
+    /**
+     * Continues the transcript after a run ended resumable (no new request). `reason` says why
+     * the run stopped ("because ..."), for a runtime that didn't see it end (e.g. after a restart).
+     */
+    resume(options?: { transcript?: AgentTranscript; reason?: string }): Promise<AgentRunResult>;
     /** The live transcript (plain JSON data). Don't mutate it; copy it (JSON) to persist. */
     getTranscript(): AgentTranscript;
     setStopped(stopped: boolean): void;
@@ -1266,8 +1269,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
 
     /** The notice a Resume adds, by how the run ended. */
-    function resumeNotice(): string {
-        const why = lastEnd === "budget" ? "after using up its step budget"
+    function resumeNotice(reason?: string): string {
+        const why = reason ? clipText(reason, 200) : lastEnd === "budget" ? "after using up its step budget"
             : lastEnd === "stuck" ? "because it seemed stuck: its recent actions didn't seem to change the page; try a different approach"
             : `because of an error${lastError ? ` (${clipText(lastError, 200)})` : ""}`;
         return `The run stopped ${why}, and the user pressed Resume. Continue the task from where you left off. Look at the page first: it may have changed, and an interrupted action may or may not have happened.`;
@@ -1309,12 +1312,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         });
     }
 
-    async function resume(opts: { transcript?: AgentTranscript } = {}): Promise<AgentRunResult> {
+    async function resume(opts: { transcript?: AgentTranscript; reason?: string } = {}): Promise<AgentRunResult> {
         beginRun(opts.transcript);
         return guardedLoop(() => {
             // The same request goes on, so its checklist still counts for the verifier.
             runState.maxChecklistItems = transcript.checklist.length;
-            appendUserNote(transcript, "notice", resumeNotice());
+            appendUserNote(transcript, "notice", resumeNotice(opts.reason));
             changed();
         });
     }

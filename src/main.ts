@@ -10,9 +10,11 @@ import { applyEmulation, getLocationMask, manageSession, parseLocationMask, rese
 import { applyNetworkSettings, applyProxy, applyWebRtcPolicy, approvalModeEnvOverride, attachShieldsToGuest, blockedCountFor, getApprovalMode, getSettings, gpcEnabledFor, loadSettings, setShieldsForSite, setupShields, shieldsUpFor, siteOf, startFilterEngine, updateSettings } from "./privacy";
 import { AGENT_HOOKS_KEY, AGENT_HOOKS_SWITCH } from "./agent/hooksKey";
 import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from "./agent/approvalTypes";
-import { assistantToolCallMessage, MAX_CHAT_TOOL_ROUNDS, readStreamDelta, runChatToolCalls, splitSseData, ToolCallAssembler } from "./chatTools";
-import { chatToolsFor, parseChatActiveTab, type ChatToolContext } from "./chatReadPage";
+import { streamChatReply } from "./chatStream";
+import { chatToolsFor, parseChatActiveTab, type ChatActiveTab, type ChatToolContext } from "./chatReadPage";
 import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
+import { HistoryStore, isValidSessionId, SessionStore, type SessionStatus, type SessionStoreEvent } from "./sessionStore";
+import { chatHistoryFor, chatTurnsSinceAgent, isSessionMode, routeSwitchNotice, withChatMarker, withoutRepeatedTask, withViewMode, type ChatTurn, type SessionMode } from "./sessionMessages";
 import { allTabPages, isTabPage, shellOfView, viewRole } from "./pageRegistry";
 import { parseOverlayName, TabManager, type PageCommand } from "./tabManager";
 import type { Rect } from "./tabModel";
@@ -107,6 +109,8 @@ function endIncognitoSessionIfLast() {
     const sessions = [session.fromPartition(incognitoWebPartition()), session.fromPartition(incognitoShellPartition())];
     incognitoGeneration++;
     resetLocationMask();
+    // Incognito sidebar conversations were only ever in memory; forget them too.
+    sessionStore.dropIncognito();
     sessions.forEach((ses) => void wipeSession(ses));
 }
 
@@ -570,6 +574,7 @@ app.whenReady().then(() => {
     loadSettings();
     applyNetworkSettings();
     startFilterEngine();
+    openStores();
     createWindow();
     startEvalMode({
         runAgent,
@@ -653,39 +658,30 @@ ipcMain.on('show-item-in-folder', (_event, filePath: string) => {
     shell.showItemInFolder(filePath);
 });
 
-ipcMain.handle('agent:run-instruction', async (event, request: AgentRunRequest) => {
-    // The agent drives the regular window only; incognito windows can't start it.
-    if (configFor(event.sender)?.incognito) return;
-    if (!request?.sessionId) return;
-    await runAgent(request);
-});
-
 // Stop / pause / resume act on one conversation's agent; the others keep going.
 ipcMain.on('agent:stop', (_event, sessionId: string) => {
-    const slot = agentSlots.get(sessionId);
-    if (!slot) return;
-    if (slot.currentRun) slot.stopRequested = true;
-    slot.runtime.setStopped(true);
-    slot.runtime.setPaused(false);
-    // A card the user hasn't answered yet ends with the run: an action counts as denied.
-    clearPendingApprovals(slot);
-    getMainWindow()?.webContents.send('agent:done', sessionId, '');
+    stopAgentRun(sessionId);
 });
 
 ipcMain.on('agent:pause', (_event, sessionId: string) => {
-    agentSlots.get(sessionId)?.runtime.setPaused(true);
+    const slot = agentSlots.get(sessionId);
+    if (!slot?.currentRun) return;
+    slot.runtime.setPaused(true);
+    setSessionStatus(sessionId, "paused");
 });
 
 // Resume: unpauses a paused run, or continues a run that ended resumable (an error, the step
-// budget, a stuck loop; announced with `agent:resumable`) on the same transcript (PLAN.md 2.7).
+// budget, a stuck loop, the app closing mid-run; announced with `agent:resumable`) on the same
+// transcript (PLAN.md 2.7). After a restart the transcript comes back from the SessionStore.
 ipcMain.on('agent:resume', (event, sessionId: string) => {
     const slot = agentSlots.get(sessionId);
-    if (!slot) return;
-    if (slot.currentRun) {
+    if (slot?.currentRun) {
         slot.runtime.setPaused(false);
+        setSessionStatus(sessionId, "running");
         return;
     }
-    if (slot.resumable && !configFor(event.sender)?.incognito) void resumeAgent(sessionId);
+    if (configFor(event.sender)?.incognito) return;
+    if (slot?.resumable || sessionStore.info(sessionId)?.resumable) void resumeAgent(sessionId);
 });
 
 ipcMain.handle('chat-request', async (_event, payload) => {
@@ -704,9 +700,10 @@ ipcMain.on('chat:approval-response', (_event, requestId: string, id: string, dec
 });
 
 /**
- * Streams a chat reply. The model may call chat tools (chatReadPage.ts; a table so more
- * can be added): their calls are assembled from the stream, run, and sent back with the
- * results for another round, up to MAX_CHAT_TOOL_ROUNDS. Only text is streamed to the UI.
+ * Streams a chat reply for the full-page Chat tab (chatStream.ts runs the model and its
+ * tools). Only text is streamed to the UI. A run_browser_task call is passed to the tab
+ * (`chat-stream-task-<id>`), which hands it to the sidebar's agent; the reply ends there.
+ * The sidebar's own conversations use runSessionChat.
  */
 ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const chunkChannel = `chat-stream-chunk-${requestId}`;
@@ -717,7 +714,10 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     };
 
     const activeTab = parseChatActiveTab(payload?.activeTab);
-    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab) : [];
+    const incognito = !!configFor(sender)?.incognito;
+    // The agent drives the regular window only.
+    const browserTask = payload?.browserTask === true && !incognito;
+    const tools = payload?.agentRole === "conversant" ? chatToolsFor(activeTab, { browserTask }) : [];
     const approvals = new Map<string, (decision: ApprovalDecision) => void>();
     pendingChatApprovals.set(requestId, approvals);
     const denyAll = () => { for (const answer of [...approvals.values()]) answer("deny"); };
@@ -725,8 +725,14 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
     const ctx: ChatToolContext = {
         shell: sender,
         activeTab,
-        incognito: !!configFor(sender)?.incognito,
+        incognito,
         mode: getApprovalMode(),
+        ...(browserTask ? {
+            startBrowserTask: (task: string) => {
+                send(`chat-stream-task-${requestId}`, task);
+                return "The browser agent has started on this task in the sidebar and will report back there.";
+            },
+        } : {}),
         requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
             if (sender.isDestroyed()) return resolve("deny");
             approvals.set(request.id, (decision) => {
@@ -738,74 +744,17 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
         }),
     };
 
-    const base = chatPayload(payload, true);
-    // Assistant tool-call messages and tool results from earlier rounds.
-    const followUps: unknown[] = [];
-    let sentText = false;
-
     try {
-        for (let round = 0; ; round++) {
-            const canCall = tools.length > 0 && round < MAX_CHAT_TOOL_ROUNDS;
-            const body: Record<string, unknown> = { ...base, messages: [...base.messages, ...followUps] };
-            if (tools.length) {
-                // Kept on the last round (earlier tool calls need their definitions), but no more calls.
-                body.tools = tools.map((t) => t.definition);
-                if (!canCall) body.tool_choice = "none";
-            }
-            const response = await postLlm(payload?.agentRole, body);
-
-            if (!response.ok) {
-                send(doneChannel, { error: true, status: response.status, text: await response.text() });
-                return;
-            }
-
-            let text = "";
-            const assembler = new ToolCallAssembler();
-            // Text of an earlier round is already on screen; keep the next round's text apart from it.
-            const emit = (delta: string) => {
-                if (!text && sentText) send(chunkChannel, "\n\n");
-                text += delta;
-                sentText = true;
-                send(chunkChannel, delta);
-            };
-
-            const contentType = response.headers.get("content-type") || "";
-            if (!response.body || !contentType.includes("text/event-stream")) {
-                // Not a stream after all: one JSON completion.
-                const message = (await response.json())?.choices?.[0]?.message;
-                if (typeof message?.content === "string" && message.content) emit(message.content);
-                assembler.push(message?.tool_calls);
-            } else {
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = "";
-                let streamError = "";
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    const parts = splitSseData(buffer + decoder.decode(value, { stream: true }));
-                    buffer = parts.rest;
-                    for (const data of parts.data) {
-                        const delta = readStreamDelta(data);
-                        if (!delta) continue;
-                        if (delta.content) emit(delta.content);
-                        assembler.push(delta.toolCalls);
-                        if (delta.error) streamError = delta.error;
-                    }
-                }
-                if (streamError && !assembler.size && !text) {
-                    send(doneChannel, { error: true, status: 0, text: streamError });
-                    return;
-                }
-            }
-
-            const calls = assembler.result();
-            if (!calls.length || !canCall) break;
-            followUps.push(assistantToolCallMessage(text, calls), ...(await runChatToolCalls(calls, tools, ctx)));
-            if (sender.isDestroyed()) return;
-        }
-
-        send(doneChannel, { error: false });
+        const result = await streamChatReply({
+            role: payload?.agentRole,
+            body: chatPayload(payload, true),
+            tools,
+            ctx,
+            onDelta: (delta) => send(chunkChannel, delta),
+            stillWanted: () => !sender.isDestroyed(),
+        });
+        if (sender.isDestroyed()) return;
+        send(doneChannel, result.error ? { error: true, status: result.status, text: result.text } : { error: false });
     } catch (error: any) {
         send(doneChannel, { error: true, status: 0, text: error.message });
     } finally {
@@ -817,9 +766,10 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
 
 // The backend's `decider` role is Jev, a structured decision model (not an
 // LLM): it takes state + typed questions and returns typed answers with
-// probabilities, never prose. So it can't write a chat title.
+// probabilities, never prose. It routes the New Tab search box between web search
+// and chat; whether a chat message is a browser task is the chat model's own call
+// (run_browser_task, chatBrowserTask.ts).
 const ROUTING_QUESTION = JSON.parse(readFileSync(path.join(__dirname, "agent/prompts/jev/routing-question.json"), "utf-8"));
-const IS_TASK_QUESTION = JSON.parse(readFileSync(path.join(__dirname, "agent/prompts/jev/is-task-question.json"), "utf-8"));
 
 async function askJev(state: Record<string, unknown>, questions: Record<string, unknown>): Promise<{ error: boolean; status?: number; text?: string; answers?: any }> {
     try {
@@ -844,7 +794,8 @@ ipcMain.handle('search-route-request', async (_event, text: string) => {
 // Names an agent session from its first task, using the backend's dedicated titler role.
 const SESSION_TITLE_PROMPT = readFileSync(path.join(__dirname, "agent/prompts/session-title-prompt.md"), "utf-8").trim();
 
-ipcMain.handle('session:generate-title', async (_event, text: string) => {
+/** A short title for a conversation from its first message (the titler role); null if none came back. */
+async function generateSessionTitle(text: string): Promise<string | null> {
     try {
         // Titles are plain text (no JSON mode) and need little thinking, so keep it fast and cheap.
         const result = await postChat("titler", {
@@ -855,28 +806,17 @@ ipcMain.handle('session:generate-title', async (_event, text: string) => {
             reasoning: { effort: "low" },
             max_tokens: 300,
         });
-        if (result.error) return result;
+        if (result.error) return null;
         const reply = (result.data as any)?.reply;
         const title = (typeof reply === "string" ? reply : "")
             .split("\n")[0]
             .replace(/^["'\s]+|["'.\s]+$/g, "")
             .slice(0, 60);
-        return title ? { error: false, title } : { error: true, status: 0, text: "Empty title" };
-    } catch (error: any) {
-        return { error: true, status: 0, text: error.message };
+        return title || null;
+    } catch {
+        return null;
     }
-});
-
-ipcMain.handle('classify-chat-input', async (_event, text: string) => {
-    try {
-        const result = await askJev({ chat_message: text }, { is_task: IS_TASK_QUESTION });
-        if (result.error) return result;
-        const p = result.answers?.is_task?.noul;
-        return { error: false, data: { isTask: typeof p === "number" && p >= 0.5 } };
-    } catch (error: any) {
-        return { error: true, status: 0, text: error.message };
-    }
-});
+}
 
 // ---- Agents -------------------------------------------------------------------
 // One agent per sidebar conversation. Each has its own runtime and its own tab, so
@@ -984,12 +924,16 @@ function agentSlotFor(sessionId: string): AgentSlot {
     if (existing) return existing;
     const pendingApprovals = new Map<string, PendingApproval>();
     const approvals = makeApprovalBridge(sessionId, pendingApprovals);
+    // A sidebar conversation's transcript lives in the SessionStore (restored after a restart);
+    // the benchmark's runs have no session and keep theirs in memory.
+    const transcript = sessionStore.has(sessionId) ? sessionStore.transcript(sessionId) : null;
     const runtime = createAgentRuntime({
         approvals,
-        emit: (channel, payload) => getMainWindow()?.webContents.send(channel, sessionId, payload),
+        emit: (channel, payload) => agentEvent(sessionId, channel, payload),
+        ...(transcript ? { transcript, onTranscriptChange: (t) => sessionStore.transcriptChanged(sessionId, t) } : {}),
         tabs: agentTabsFor(sessionId),
     });
-    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals, resumable: false };
+    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals, resumable: sessionStore.info(sessionId)?.resumable ?? false };
     agentSlots.set(sessionId, slot);
     return slot;
 }
@@ -1004,10 +948,13 @@ async function runAgent(request: AgentRunRequest) {
 
 /** Continues the conversation's transcript after a run that ended resumable (no new message). */
 async function resumeAgent(sessionId: string) {
-    const slot = agentSlots.get(sessionId);
-    if (!slot?.resumable) return;
+    const known = agentSlots.get(sessionId);
+    if (!known?.resumable && !sessionStore.hasTranscript(sessionId)) return;
+    const slot = known ?? agentSlotFor(sessionId);
     mainTabs()?.claimAgentTab(sessionId);
-    await runInSlot(slot, sessionId, () => slot.runtime.resume());
+    // A run the app was closed in the middle of: this runtime doesn't know how it ended.
+    const reason = sessionStore.info(sessionId)?.status === "interrupted" ? "because the app was closed while it was running" : undefined;
+    await runInSlot(slot, sessionId, () => slot.runtime.resume(reason ? { reason } : {}));
 }
 
 /** Runs `start` as the slot's run, after any run still in progress (or winding down after Stop). */
@@ -1037,13 +984,14 @@ async function runAgentOnce(slot: AgentSlot, sessionId: string, start: () => Pro
     slot.stopRequested = false;
     runtime.setStopped(false);
     runtime.setPaused(false);
-    const send = (channel: string, payload: unknown) => getMainWindow()?.webContents.send(channel, sessionId, payload);
+    const send = (channel: string, payload: unknown) => agentEvent(sessionId, channel, payload);
     const setResumable = (value: boolean) => {
         if (slot.resumable === value) return;
         slot.resumable = value;
         send('agent:resumable', value);
     };
     setResumable(false);
+    setSessionStatus(sessionId, "running");
 
     try {
         const result = await start();
@@ -1051,15 +999,418 @@ async function runAgentOnce(slot: AgentSlot, sessionId: string, start: () => Pro
             send('agent:warn', `The agent stopped because of an error: ${result.error ?? "unknown error"}. Press Resume to continue where it left off.`);
         }
         if (result.resumable && !slot.stopRequested) setResumable(true);
-        if (!slot.stopRequested) send('agent:done', result.answer || '');
+        if (!slot.stopRequested) {
+            setSessionStatus(sessionId, result.status);
+            send('agent:done', result.answer || '');
+        }
     } catch (error) {
         // Not a run failure (those come back as a result): e.g. a run was already in progress.
         console.error("[Agent] Could not run:", error);
         send('agent:warn', `The agent could not start: ${error instanceof Error ? error.message : String(error)}`);
-        if (!slot.stopRequested) send('agent:done', '');
+        if (!slot.stopRequested) {
+            setSessionStatus(sessionId, "failed");
+            send('agent:done', '');
+        }
     } finally {
         // Nothing is waiting on a card once the run is over.
         clearPendingApprovals(slot);
         slot.stopRequested = false;
     }
 }
+
+/** Stops a conversation's agent (Stop button, deleting the conversation, the benchmark). */
+function stopAgentRun(sessionId: string, opts: { announce?: boolean } = {}) {
+    const slot = agentSlots.get(sessionId);
+    if (!slot) return;
+    const wasRunning = !!slot.currentRun;
+    if (wasRunning) slot.stopRequested = true;
+    slot.runtime.setStopped(true);
+    slot.runtime.setPaused(false);
+    // A card the user hasn't answered yet ends with the run: an action counts as denied.
+    clearPendingApprovals(slot);
+    if (opts.announce === false) return;
+    if (wasRunning) setSessionStatus(sessionId, "stopped");
+    agentEvent(sessionId, 'agent:done', '');
+}
+
+// ---- Sidebar sessions (PLAN.md 3.5) ---------------------------------------------
+// Main owns the sidebar's conversations (SessionStore): their displayed messages, the agent's
+// transcript, notes, checklist, status and title. The UI asks for the list and one session's
+// view, sends intents (send a message, hand a task to the agent, rename, delete; stop / pause /
+// resume above) and gets updates as events:
+//   sessions:summary (summary)            a session was created or one of its list fields changed
+//   sessions:removed (id)
+//   sessions:messages (id, from, msgs)    its messages from index `from` on are now `msgs`
+//   sessions:detail (id, {notes, checklist})
+//   sessions:stream (id, delta | null)    a chat reply being written (null: it ended)
+//   sessions:chat-approval (id, request) / sessions:chat-approval-cleared (id, cardId)
+// Transcripts never leave main. Incognito windows have their own sessions, kept in memory only.
+
+let sessionStore: SessionStore;
+let historyStore: HistoryStore;
+
+/** Opens the stores in userData. The benchmark's runs write nothing (they have no sidebar sessions anyway). */
+function openStores() {
+    const persist = !isEvalMode();
+    const userData = app.getPath("userData");
+    sessionStore = new SessionStore({ dir: persist ? path.join(userData, "sessions") : null, onEvent: sendSessionEvent });
+    historyStore = new HistoryStore({ file: persist ? path.join(userData, "history.json") : null });
+    try {
+        sessionStore.load();
+        historyStore.load();
+    } catch (error) {
+        console.error("[Sessions] Could not load the saved sessions:", error);
+    }
+}
+
+// Pending writes go to disk before the app quits.
+let storesFlushed = false;
+app.on("before-quit", (event) => {
+    if (storesFlushed || !sessionStore) return;
+    event.preventDefault();
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000));
+    void Promise.race([Promise.all([sessionStore.flush(), historyStore.flush()]), timeout]).finally(() => {
+        storesFlushed = true;
+        app.quit();
+    });
+});
+
+/** The app UIs of the regular (or the incognito) windows. */
+function shellsOfKind(incognito: boolean): Electron.WebContents[] {
+    const out: Electron.WebContents[] = [];
+    for (const [id, config] of windowConfigs) {
+        if (config.incognito !== incognito) continue;
+        const contents = webContents.fromId(id);
+        if (contents && !contents.isDestroyed()) out.push(contents);
+    }
+    return out;
+}
+
+function sendSessionEvent(event: SessionStoreEvent) {
+    for (const shell of shellsOfKind(event.incognito)) {
+        if (event.type === "summary") shell.send("sessions:summary", event.summary);
+        else if (event.type === "removed") shell.send("sessions:removed", event.id);
+        else if (event.type === "messages") shell.send("sessions:messages", event.id, event.from, event.messages);
+        else shell.send("sessions:detail", event.id, { notes: event.notes, checklist: event.checklist });
+    }
+}
+
+function sendToSessionShells(sessionId: string, channel: string, ...args: unknown[]) {
+    const info = sessionStore.info(sessionId);
+    if (!info) return;
+    for (const shell of shellsOfKind(info.incognito)) shell.send(channel, sessionId, ...args);
+}
+
+/** The session exists and belongs to the kind of window `sender` is (regular or incognito). */
+function sessionVisibleTo(sender: Electron.WebContents, sessionId: unknown): sessionId is string {
+    const config = configFor(sender);
+    const info = isValidSessionId(sessionId) ? sessionStore.info(sessionId) : null;
+    return !!config && !!info && info.incognito === config.incognito;
+}
+
+function setSessionStatus(sessionId: string, status: SessionStatus) {
+    if (sessionStore.has(sessionId)) sessionStore.update(sessionId, { status });
+}
+
+/**
+ * Every event of conversation `sessionId`'s agent: recorded in its session (if it has one; the
+ * benchmark's runs don't) and sent on to the main window, where evalMode also taps them.
+ */
+function agentEvent(sessionId: string, channel: string, payload?: unknown) {
+    if (sessionStore.has(sessionId)) recordAgentEvent(sessionId, channel, payload);
+    getMainWindow()?.webContents.send(channel, sessionId, payload);
+}
+
+function recordAgentEvent(sessionId: string, channel: string, payload: unknown) {
+    const text = typeof payload === "string" ? payload.trim() : "";
+    switch (channel) {
+        case "agent:action":
+            if (text) sessionStore.appendMessages(sessionId, { role: "agent", text: payload as string });
+            break;
+        case "agent:warn":
+            if (text) sessionStore.appendMessages(sessionId, { role: "warning", text });
+            break;
+        case "agent:mode":
+            // A run starts by announcing its mode; it isn't repeated if nothing happened since the same line.
+            if (text) sessionStore.updateMessages(sessionId, (messages) => withViewMode(messages, text));
+            break;
+        case "agent:notes":
+        case "agent:plan":
+            sessionStore.detailChanged(sessionId);
+            break;
+        case "agent:resumable":
+            sessionStore.update(sessionId, { resumable: payload === true });
+            break;
+        case "agent:done":
+            if (text) sessionStore.appendMessages(sessionId, { role: "reply", text });
+            returnToChat(sessionId);
+            break;
+    }
+}
+
+/**
+ * Called when a conversation's agent run ends. In Auto (and in a Chat conversation that
+ * handed a task to the agent) the conversation goes back to chat, which is marked in it.
+ */
+function returnToChat(sessionId: string) {
+    const info = sessionStore.info(sessionId);
+    if (!info || (!info.handedOff && info.mode !== "auto")) return;
+    sessionStore.updateMessages(sessionId, withChatMarker);
+    if (info.handedOff) sessionStore.update(sessionId, { handedOff: false, mode: "chat" });
+}
+
+/** Asks for a generated title once per conversation (the first words of its first message until then). */
+function titleSession(sessionId: string) {
+    const info = sessionStore.info(sessionId);
+    if (!info || info.titled) return;
+    const first = sessionStore.messages(sessionId).find((m) => m.role === "user")?.text;
+    if (!first) return;
+    sessionStore.update(sessionId, { titled: true });
+    void generateSessionTitle(first).then((title) => {
+        if (title && sessionStore.has(sessionId)) sessionStore.update(sessionId, { title });
+    });
+}
+
+/** Starts the conversation's agent on `text`; `chatContext` is chat it hasn't seen. */
+function startSessionAgent(sessionId: string, text: string, chatContext: ChatTurn[]) {
+    titleSession(sessionId);
+    sessionStore.update(sessionId, { status: "running", resumable: false });
+    void runAgent({ sessionId, text, ...(chatContext.length > 0 ? { chatContext } : {}) });
+}
+
+/**
+ * Hands `task` to the conversation's agent from chat. `fromChatTab` is the full-page Chat tab's
+ * conversation when the task comes from there (the task is then shown here first); otherwise
+ * this conversation's own chat turns since the agent last ran are passed along. A Chat
+ * conversation becomes an agent one for the run and goes back to chat when it ends.
+ */
+function handOffToAgent(sessionId: string, task: string, fromChatTab?: ChatTurn[], ownTurns?: ChatTurn[]) {
+    const info = sessionStore.info(sessionId);
+    if (!info) return;
+    const before = sessionStore.messages(sessionId);
+    const chatContext = withoutRepeatedTask(fromChatTab ?? ownTurns ?? chatTurnsSinceAgent(before), task);
+    sessionStore.appendMessages(sessionId, ...(fromChatTab ? [{ role: "user" as const, text: task }] : []), { role: "mode", text: "agent" });
+    if (info.mode === "chat") sessionStore.update(sessionId, { mode: "agent", handedOff: true });
+    startSessionAgent(sessionId, task, chatContext);
+}
+
+/** Creates the session on its first message; false if it belongs to the other kind of window. */
+function ensureSession(sender: Electron.WebContents, sessionId: string, mode: SessionMode, firstText: string): boolean {
+    const incognito = !!configFor(sender)?.incognito;
+    const info = sessionStore.info(sessionId);
+    if (info) {
+        if (info.incognito !== incognito) return false;
+        if (info.mode !== mode) sessionStore.update(sessionId, { mode });
+        return true;
+    }
+    const title = firstText.replace(/\s+/g, " ").trim().slice(0, 40) || (mode === "agent" ? "Agent task" : "Conversation");
+    sessionStore.create(sessionId, { mode, incognito, title });
+    return true;
+}
+
+const MAX_MESSAGE_TEXT = 20_000;
+const NO_AGENT_IN_INCOGNITO = "The agent can't work in a private window. Use a regular window to hand it a task.";
+
+ipcMain.handle("sessions:list", (event) => {
+    const config = configFor(event.sender);
+    return config ? sessionStore.list(config.incognito) : [];
+});
+
+ipcMain.handle("sessions:get", (event, sessionId: unknown) => {
+    return sessionVisibleTo(event.sender, sessionId) ? sessionStore.view(sessionId) : null;
+});
+
+ipcMain.handle("sessions:send", async (event, request: { sessionId?: unknown; text?: unknown; mode?: unknown; imageUrl?: unknown; activeTab?: unknown }) => {
+    const sender = event.sender;
+    const config = configFor(sender);
+    const sessionId = request?.sessionId;
+    const text = typeof request?.text === "string" ? request.text.trim().slice(0, MAX_MESSAGE_TEXT) : "";
+    const mode = request?.mode;
+    if (!config || !isValidSessionId(sessionId) || !text || !isSessionMode(mode)) return { error: true, text: "Invalid message." };
+    if (!ensureSession(sender, sessionId, mode, text)) return { error: true, text: "Unknown conversation." };
+    if (mode !== "chat") titleSession(sessionId);
+
+    // In Auto, a message sent while this conversation's agent is running is a follow-up for it.
+    const agentBusy = !!agentSlots.get(sessionId)?.currentRun;
+    if (mode === "agent" || (mode === "auto" && agentBusy)) {
+        const before = sessionStore.messages(sessionId);
+        sessionStore.appendMessages(sessionId, { role: "user", text }, ...routeSwitchNotice("agent", before, mode));
+        if (config.incognito) {
+            sessionStore.appendMessages(sessionId, { role: "warning", text: NO_AGENT_IN_INCOGNITO });
+            return { error: false };
+        }
+        // Main appends it to the conversation's transcript, so a follow-up like "I meant
+        // wired earphones" is read against the earlier request rather than on its own.
+        startSessionAgent(sessionId, text, chatTurnsSinceAgent(before));
+        return { error: false };
+    }
+
+    if (sessionStore.info(sessionId)?.chatBusy) return { error: true, text: "A reply is still being written." };
+    const imageUrl = typeof request.imageUrl === "string" && request.imageUrl.startsWith("data:image/") ? request.imageUrl : undefined;
+    void runSessionChat(sender, sessionId, text, mode, imageUrl, parseChatActiveTab(request.activeTab));
+    return { error: false };
+});
+
+// A task handed over from the full-page Chat tab (its chat model called run_browser_task).
+ipcMain.handle("sessions:run-task", (event, request: { sessionId?: unknown; text?: unknown; mode?: unknown; chatContext?: unknown }) => {
+    const config = configFor(event.sender);
+    const sessionId = request?.sessionId;
+    const text = typeof request?.text === "string" ? request.text.trim().slice(0, MAX_MESSAGE_TEXT) : "";
+    const mode = isSessionMode(request?.mode) ? request.mode : "agent";
+    // The agent drives the regular window only.
+    if (!config || config.incognito || !isValidSessionId(sessionId) || !text) return { error: true, text: "Invalid task." };
+    if (!ensureSession(event.sender, sessionId, mode, text)) return { error: true, text: "Unknown conversation." };
+    const fromChatTab = request.chatContext === undefined ? undefined : sanitizeChatContext(request.chatContext);
+    handOffToAgent(sessionId, text, fromChatTab);
+    return { error: false };
+});
+
+ipcMain.on("sessions:rename", (event, sessionId: unknown, title: unknown) => {
+    if (!sessionVisibleTo(event.sender, sessionId) || typeof title !== "string" || !title.trim()) return;
+    sessionStore.update(sessionId, { title: title.trim(), titled: true });
+});
+
+ipcMain.on("sessions:delete", (event, sessionId: unknown) => {
+    if (!sessionVisibleTo(event.sender, sessionId)) return;
+    stopAgentRun(sessionId, { announce: false });
+    agentSlots.delete(sessionId);
+    sessionChats.get(sessionId)?.abort();
+    sessionStore.remove(sessionId);
+});
+
+// ---- Sidebar chat -------------------------------------------------------------------
+// Chat replies in a sidebar conversation are written here, into the session; the UI shows
+// the reply as it streams (sessions:stream) and the finished message like any other.
+
+/** Chat replies being written, by session: aborted when the session is deleted. */
+const sessionChats = new Map<string, AbortController>();
+/** Allow/Deny cards of sidebar chats (read_page), by session: card id -> answer. */
+const sessionChatApprovals = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
+
+ipcMain.on("sessions:chat-approval-response", (event, sessionId: unknown, id: unknown, decision: unknown) => {
+    if (!sessionVisibleTo(event.sender, sessionId) || typeof id !== "string") return;
+    sessionChatApprovals.get(sessionId)?.get(id)?.(decision === "allow" ? "allow" : "deny");
+});
+
+async function runSessionChat(sender: Electron.WebContents, sessionId: string, text: string, mode: SessionMode, imageUrl: string | undefined, activeTab: ChatActiveTab | null) {
+    const incognito = !!configFor(sender)?.incognito;
+    const before = sessionStore.messages(sessionId);
+    sessionStore.appendMessages(sessionId, { role: "user", text }, ...(mode === "chat" ? routeSwitchNotice("chat", before, mode) : []));
+    sessionStore.update(sessionId, { chatBusy: true });
+    const controller = new AbortController();
+    sessionChats.set(sessionId, controller);
+    const approvals = new Map<string, (decision: ApprovalDecision) => void>();
+    sessionChatApprovals.set(sessionId, approvals);
+
+    // Set when the chat model hands the message to the agent (run_browser_task).
+    let task: string | null = null;
+
+    try {
+        const ctx: ChatToolContext = {
+            shell: sender,
+            activeTab,
+            incognito,
+            mode: getApprovalMode(),
+            requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
+                if (controller.signal.aborted) return resolve("deny");
+                approvals.set(request.id, (decision) => {
+                    if (!approvals.delete(request.id)) return;
+                    sendToSessionShells(sessionId, "sessions:chat-approval-cleared", request.id);
+                    resolve(decision);
+                });
+                sendToSessionShells(sessionId, "sessions:chat-approval", request);
+            }),
+            // The agent drives the regular window only.
+            ...(incognito ? {} : {
+                startBrowserTask: (requested: string) => {
+                    task = requested;
+                    return "The browser agent has started on this task in this conversation and will report back here.";
+                },
+            }),
+        };
+        const history = chatHistoryFor(sessionStore.messages(sessionId));
+        const result = await streamChatReply({
+            role: "conversant",
+            body: chatPayload({ agentRole: "conversant", messages: history, imageUrl }, true),
+            tools: chatToolsFor(activeTab, { browserTask: !incognito }),
+            ctx,
+            onDelta: (delta) => sendToSessionShells(sessionId, "sessions:stream", delta),
+            stillWanted: () => sessionStore.has(sessionId),
+            signal: controller.signal,
+        });
+        if (!sessionStore.has(sessionId)) return;
+        if (result.error) {
+            sessionStore.appendMessages(sessionId, { role: "warning", text: `Chat error: ${result.text || "unknown error"}` });
+            return;
+        }
+        const reply = result.text.trim();
+        if (task !== null) {
+            // Whatever the model said before handing over stays a chat reply; then the agent takes over.
+            if (reply) sessionStore.appendMessages(sessionId, { role: "reply", text: reply });
+            startTaskFromChat(sessionId, task, text, mode);
+            return;
+        }
+        if (reply) sessionStore.appendMessages(sessionId, ...(mode === "auto" ? routeSwitchNotice("chat", sessionStore.messages(sessionId), mode) : []), { role: "reply", text: reply });
+    } catch (error) {
+        if (controller.signal.aborted || !sessionStore.has(sessionId)) return;
+        sessionStore.appendMessages(sessionId, { role: "warning", text: `Network error: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+        for (const answer of [...approvals.values()]) answer("deny");
+        if (sessionChatApprovals.get(sessionId) === approvals) sessionChatApprovals.delete(sessionId);
+        if (sessionChats.get(sessionId) === controller) sessionChats.delete(sessionId);
+        sendToSessionShells(sessionId, "sessions:stream", null);
+        sessionStore.update(sessionId, { chatBusy: false });
+    }
+}
+
+/**
+ * The chat model called run_browser_task on the user's message `userText`. Auto stays Auto
+ * (the agent's run is marked in it); a Chat conversation is handed to the agent and goes
+ * back to chat when the run ends. The agent gets the chat turns it hasn't seen (at least
+ * the user's own message) once, plus the task as the model phrased it.
+ */
+function startTaskFromChat(sessionId: string, task: string, userText: string, mode: SessionMode) {
+    const messages = sessionStore.messages(sessionId);
+    const turns = chatTurnsSinceAgent(messages);
+    if (turns.length === 0) turns.push({ role: "user", content: userText });
+    if (mode === "auto") {
+        sessionStore.appendMessages(sessionId, ...routeSwitchNotice("agent", messages, mode));
+        startSessionAgent(sessionId, task, withoutRepeatedTask(turns, task));
+    } else {
+        handOffToAgent(sessionId, task, undefined, turns);
+    }
+}
+
+// ---- Browsing history (PLAN.md 3.5) ----------------------------------------------------
+// Regular windows only. The UI keeps a copy for the History page and the address bar's
+// suggestions: it gets the list once (history:list) and then each change (history:changed).
+
+function isRegularShell(sender: Electron.WebContents) {
+    const config = configFor(sender);
+    return !!config && !config.incognito;
+}
+
+function sendHistoryChange(change: unknown) {
+    for (const shell of shellsOfKind(false)) shell.send("history:changed", change);
+}
+
+ipcMain.handle("history:list", (event) => {
+    return isRegularShell(event.sender) ? { entries: historyStore.list(), cap: historyStore.cap } : { entries: [], cap: historyStore.cap };
+});
+
+ipcMain.on("history:add", (event, url: unknown) => {
+    if (!isRegularShell(event.sender) || !isHttpUrl(url)) return;
+    const entry = historyStore.add(url);
+    if (entry) sendHistoryChange({ type: "add", entry });
+});
+
+ipcMain.on("history:set-title", (event, url: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender) || typeof url !== "string" || typeof title !== "string") return;
+    if (historyStore.setTitle(url, title)) sendHistoryChange({ type: "title", url, title: historyStore.list()[0].title });
+});
+
+ipcMain.on("history:clear", (event) => {
+    if (!isRegularShell(event.sender)) return;
+    historyStore.clear();
+    sendHistoryChange({ type: "clear" });
+});

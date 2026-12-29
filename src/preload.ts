@@ -151,12 +151,8 @@ function onAgentCloseActiveTab(callback: () => void) {
 }
 
 // Each sidebar conversation (`sessionId`) has its own agent and transcript; several can run at
-// once. Follow-ups in a conversation continue its transcript in main. `chatContext` carries chat
-// turns the agent wasn't part of (since its last run). Agent events below arrive tagged with
-// the sessionId they belong to.
-function runAgentInstruction(request: { sessionId: string; text: string; chatContext?: { role: 'user' | 'assistant'; content: string }[] }): Promise<void> {
-  return ipcRenderer.invoke('agent:run-instruction', request);
-}
+// once. Messages are sent through `sessions` below; agent events arrive tagged with the
+// sessionId they belong to (main has already recorded them in the session).
 
 function onAgentCursorFlash(callback: (_event: any, sessionId: string, pos: { x: number; y: number }) => void) {
   ipcRenderer.on("agent:cursor-flash", callback);
@@ -240,20 +236,24 @@ type ChatApprovalEvent = { requestId: string; request: any };
 /**
  * Streams a chat reply. `onApproval` is called when a chat tool (read_page) needs the
  * user's OK; answer with respondChatApproval(requestId, request.id, decision).
- * `onApprovalCleared` says the card is no longer needed.
+ * `onApprovalCleared` says the card is no longer needed. `onTask` gets the task when the
+ * model hands one to the browser agent (run_browser_task; offered when `payload.browserTask`).
  */
 function chatStreamRequest(
     payload: any,
     onChunk: (delta: string) => void,
     onApproval?: (event: ChatApprovalEvent) => void,
     onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+    onTask?: (task: string) => void,
 ): Promise<any> {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const chunkChannel = `chat-stream-chunk-${requestId}`;
     const doneChannel = `chat-stream-done-${requestId}`;
+    const taskChannel = `chat-stream-task-${requestId}`;
 
     return new Promise((resolve) => {
         const onChunkEvent = (_event: any, delta: string) => onChunk(delta);
+        const onTaskEvent = (_event: any, task: string) => onTask?.(task);
         const onApprovalEvent = (_event: any, id: string, request: any) => {
             if (id !== requestId) return;
             // A caller with no card to show (ChatPage) can't approve anything.
@@ -266,6 +266,7 @@ function chatStreamRequest(
         const onDoneEvent = (_event: any, result: any) => {
             ipcRenderer.removeListener(chunkChannel, onChunkEvent);
             ipcRenderer.removeListener(doneChannel, onDoneEvent);
+            ipcRenderer.removeListener(taskChannel, onTaskEvent);
             ipcRenderer.removeListener("chat:approval-request", onApprovalEvent);
             ipcRenderer.removeListener("chat:approval-cleared", onClearedEvent);
             resolve(result);
@@ -273,6 +274,7 @@ function chatStreamRequest(
 
         ipcRenderer.on(chunkChannel, onChunkEvent);
         ipcRenderer.on(doneChannel, onDoneEvent);
+        ipcRenderer.on(taskChannel, onTaskEvent);
         ipcRenderer.on("chat:approval-request", onApprovalEvent);
         ipcRenderer.on("chat:approval-cleared", onClearedEvent);
         ipcRenderer.send('chat-request-stream', { requestId, payload });
@@ -350,13 +352,44 @@ function setShieldsForSite(site: string, up: boolean): Promise<any> {
   return ipcRenderer.invoke("shields:set-site", site, up);
 }
 
-function classifyChatInput(text: string): Promise<any> {
-    return ipcRenderer.invoke('classify-chat-input', text);
+// ---- Sidebar sessions (main owns them: src/sessionStore.ts; events listed in main.ts) ----
+type ChatTurn = { role: 'user' | 'assistant'; content: string };
+
+function listen<A extends unknown[]>(channel: string, callback: (...args: A) => void) {
+    const listener = (_event: unknown, ...args: unknown[]) => callback(...(args as A));
+    ipcRenderer.on(channel, listener);
+    return () => { ipcRenderer.removeListener(channel, listener); };
 }
 
-function generateSessionTitle(text: string): Promise<any> {
-    return ipcRenderer.invoke('session:generate-title', text);
-}
+const sessions = {
+    list: (): Promise<any[]> => ipcRenderer.invoke('sessions:list'),
+    get: (sessionId: string): Promise<any | null> => ipcRenderer.invoke('sessions:get', sessionId),
+    /** A message typed in the sidebar; main decides (by mode) whether chat or the agent gets it. */
+    send: (request: { sessionId: string; text: string; mode: 'agent' | 'chat' | 'auto'; imageUrl?: string; activeTab?: { url: string; title?: string; webContentsId?: number } }): Promise<any> =>
+        ipcRenderer.invoke('sessions:send', request),
+    /** Hands `text` to the conversation's agent; `chatContext` is the Chat tab's conversation when it comes from there. */
+    runTask: (request: { sessionId: string; text: string; mode: 'agent' | 'chat' | 'auto'; chatContext?: ChatTurn[] }): Promise<any> =>
+        ipcRenderer.invoke('sessions:run-task', request),
+    rename: (sessionId: string, title: string) => ipcRenderer.send('sessions:rename', sessionId, title),
+    remove: (sessionId: string) => ipcRenderer.send('sessions:delete', sessionId),
+    respondChatApproval: (sessionId: string, id: string, decision: 'allow' | 'deny') => ipcRenderer.send('sessions:chat-approval-response', sessionId, id, decision),
+    onSummary: (callback: (summary: any) => void) => listen('sessions:summary', callback),
+    onRemoved: (callback: (sessionId: string) => void) => listen('sessions:removed', callback),
+    onMessages: (callback: (sessionId: string, from: number, messages: any[]) => void) => listen('sessions:messages', callback),
+    onDetail: (callback: (sessionId: string, detail: { notes: string; checklist: { text: string; done: boolean }[] }) => void) => listen('sessions:detail', callback),
+    onStream: (callback: (sessionId: string, delta: string | null) => void) => listen('sessions:stream', callback),
+    onChatApproval: (callback: (sessionId: string, request: any) => void) => listen('sessions:chat-approval', callback),
+    onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => listen('sessions:chat-approval-cleared', callback),
+};
+
+// ---- Browsing history (main owns it; regular windows only) ----
+const history = {
+    list: (): Promise<{ entries: { url: string; title: string; visitedAt: number }[]; cap: number }> => ipcRenderer.invoke('history:list'),
+    add: (url: string) => ipcRenderer.send('history:add', url),
+    setTitle: (url: string, title: string) => ipcRenderer.send('history:set-title', url, title),
+    clear: () => ipcRenderer.send('history:clear'),
+    onChanged: (callback: (change: any) => void) => listen('history:changed', callback),
+};
 
 contextBridge.exposeInMainWorld('api', {
     ping: ping,
@@ -391,7 +424,6 @@ contextBridge.exposeInMainWorld('api', {
     showItemInFolder,
     onAgentReloadActiveTab,
     onAgentCloseActiveTab,
-    runAgentInstruction,
     onAgentCursorFlash,
     onAgentAction,
     stopAgent,
@@ -415,6 +447,6 @@ contextBridge.exposeInMainWorld('api', {
     agentTakeoverDone,
     getApprovalModeOverride,
     searchRouteRequest,
-    classifyChatInput,
-    generateSessionTitle
+    sessions,
+    history,
 });

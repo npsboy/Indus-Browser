@@ -13,6 +13,29 @@ declare global {
     sameSite?: string;
   };
 
+  /** A sidebar conversation as main sends it (src/sessionStore.ts). */
+  type SessionMode = 'agent' | 'chat' | 'auto';
+  type SessionStatus = 'idle' | 'running' | 'paused' | 'done' | 'warned' | 'stopped' | 'budget' | 'stuck' | 'failed' | 'interrupted';
+  type SessionMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'mode' | 'view'; text: string };
+  type SessionChecklistItem = { text: string; done: boolean };
+  type SessionSummary = {
+    id: string;
+    title: string;
+    mode: SessionMode;
+    status: SessionStatus;
+    resumable: boolean;
+    chatBusy: boolean;
+    createdAt: number;
+    updatedAt: number;
+  };
+  type SessionView = SessionSummary & { messages: SessionMessage[]; notes: string; checklist: SessionChecklistItem[] };
+  type ChatTurn = { role: 'user' | 'assistant'; content: string };
+  type BrowsingHistoryEntry = { url: string; title: string; visitedAt: number };
+  type HistoryChange =
+    | { type: 'add'; entry: BrowsingHistoryEntry }
+    | { type: 'title'; url: string; title: string }
+    | { type: 'clear' };
+
   type SearchEngine = "google" | "duckduckgo" | "brave" | "bing" | "startpage";
 
   type BrowserSettings = {
@@ -169,7 +192,6 @@ declare global {
       showItemInFolder: (filePath: string) => void;
       onAgentReloadActiveTab: (callback: () => void) => (() => void);
       onAgentCloseActiveTab: (callback: () => void) => (() => void);
-      runAgentInstruction: (request: { sessionId: string; text: string; chatContext?: { role: 'user' | 'assistant'; content: string }[] }) => Promise<void>;
       onAgentCursorFlash: (callback: (_event: any, sessionId: string, pos: { x: number; y: number }) => void) => (() => void);
       onAgentAction: (callback: (_event: any, sessionId: string, description: string) => void) => (() => void);
       stopAgent: (sessionId: string) => void;
@@ -190,6 +212,7 @@ declare global {
         onChunk: (delta: string) => void,
         onApproval?: (event: { requestId: string; request: ActionApprovalRequest }) => void,
         onApprovalCleared?: (event: { requestId: string; id: string }) => void,
+        onTask?: (task: string) => void,
       ) => Promise<any>;
       respondChatApproval: (requestId: string, id: string, decision: ApprovalDecision) => void;
       onAgentApprovalRequest: (callback: (sessionId: string, request: AgentApprovalRequest) => void) => (() => void);
@@ -198,8 +221,29 @@ declare global {
       agentTakeoverDone: (sessionId: string, id: string) => void;
       getApprovalModeOverride: () => Promise<ApprovalMode | null>;
       searchRouteRequest: (text: string) => Promise<any>;
-      classifyChatInput: (text: string) => Promise<any>;
-      generateSessionTitle: (text: string) => Promise<any>;
+      sessions: {
+        list: () => Promise<SessionSummary[]>;
+        get: (sessionId: string) => Promise<SessionView | null>;
+        send: (request: { sessionId: string; text: string; mode: SessionMode; imageUrl?: string; activeTab?: { url: string; title?: string; webContentsId?: number } }) => Promise<{ error: boolean; text?: string }>;
+        runTask: (request: { sessionId: string; text: string; mode: SessionMode; chatContext?: ChatTurn[] }) => Promise<{ error: boolean; text?: string }>;
+        rename: (sessionId: string, title: string) => void;
+        remove: (sessionId: string) => void;
+        respondChatApproval: (sessionId: string, id: string, decision: ApprovalDecision) => void;
+        onSummary: (callback: (summary: SessionSummary) => void) => (() => void);
+        onRemoved: (callback: (sessionId: string) => void) => (() => void);
+        onMessages: (callback: (sessionId: string, from: number, messages: SessionMessage[]) => void) => (() => void);
+        onDetail: (callback: (sessionId: string, detail: { notes: string; checklist: SessionChecklistItem[] }) => void) => (() => void);
+        onStream: (callback: (sessionId: string, delta: string | null) => void) => (() => void);
+        onChatApproval: (callback: (sessionId: string, request: ActionApprovalRequest) => void) => (() => void);
+        onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => (() => void);
+      };
+      history: {
+        list: () => Promise<{ entries: BrowsingHistoryEntry[]; cap: number }>;
+        add: (url: string) => void;
+        setTitle: (url: string, title: string) => void;
+        clear: () => void;
+        onChanged: (callback: (change: HistoryChange) => void) => (() => void);
+      };
     };
   }
 }

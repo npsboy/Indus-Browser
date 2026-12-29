@@ -10,7 +10,6 @@ import moreIcon from "../assets/Icons/More-Grey.png";
 import logo from "../assets/logos/Logo-Orange.png";
 import { useLoadingText } from "../hooks/useLoadingText";
 import { useImageAttachment } from "../hooks/useImageAttachment";
-import { useTaskSuggestion } from "../hooks/useTaskSuggestion";
 
 const WELCOME_QUOTES = [
   '"The important thing is not to stop questioning." — Albert Einstein',
@@ -180,7 +179,6 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const imageAttachment = useImageAttachment();
-  const taskSuggestion = useTaskSuggestion();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const chatSearchInputRef = useRef<HTMLInputElement>(null);
@@ -330,13 +328,19 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
       if (wantsTitle) payloadMessages.unshift({ role: "system", content: TITLE_INSTRUCTION });
 
       let accumulated = "";
+      // Set when the model hands the request to the browser agent (run_browser_task).
+      let task: string | null = null;
       const result = await window.api!.chatStreamRequest(
-        { agentRole: "conversant", messages: payloadMessages, ...(imageUrl ? { imageUrl } : {}) },
+        // The agent is offered only where it can run (main also refuses it in incognito windows).
+        { agentRole: "conversant", messages: payloadMessages, browserTask: !!onStartAgentTask, ...(imageUrl ? { imageUrl } : {}) },
         (delta: string) => {
           accumulated += delta;
           setIsLoading(false);
           setStreamingReply(wantsTitle ? splitTitle(accumulated).body : accumulated);
-        }
+        },
+        undefined,
+        undefined,
+        (requested: string) => { task = requested; }
       );
 
       if (!result.error) {
@@ -348,6 +352,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
           const replyText = typeof result.data.reply === "string" ? result.data.reply : JSON.stringify(result.data.reply);
           setMessages(prev => [...prev, { role: "conversant", content: replyText }]);
         }
+        if (task) handOffToAgent(task, payloadHistory);
       } else {
         console.error("Server error:", result.status, result.text);
         setMessages(prev => [...prev, { role: "system", content: `Error ${result.status}: ${result.text}` }]);
@@ -370,15 +375,13 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
     setMessages(updatedMessages);
     setInput("");
     imageAttachment.clear();
-    taskSuggestion.clear();
     await requestReply(updatedMessages, attachedImage?.dataUrl);
-    taskSuggestion.suggest(text);
   };
 
-  const handleSwitchToAgent = (taskText: string) => {
-    taskSuggestion.clear();
+  /** The chat model handed `taskText` to the browser agent: it runs in the sidebar, with this chat as context. */
+  const handOffToAgent = (taskText: string, conversation: ChatMessage[]) => {
     setMessages(prev => [...prev, { role: "system", content: "Agent is now running in the sidebar." }]);
-    const history = messages
+    const history = conversation
       .filter(m => m.role === "user" || m.role === "conversant")
       .map(m => ({ role: (m.role === "conversant" ? "assistant" : "user") as 'user' | 'assistant', content: m.content }));
     onStartAgentTask?.(taskText, history);
@@ -1220,18 +1223,6 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
                   </div>
                 )}
                 {isLoading && streamingReply === null && <div className="chat-msg-row conversant"><div className="chat-bubble-inner conversant">{loadingText}</div></div>}
-                {taskSuggestion.pendingTaskSuggestion && (
-                  <div className="task-suggestion-banner">
-                    <span>This looks like a task.</span>
-                    <button
-                      type="button"
-                      className="task-suggestion-button"
-                      onClick={() => handleSwitchToAgent(taskSuggestion.pendingTaskSuggestion!)}
-                    >
-                      Switch to Agent
-                    </button>
-                  </div>
-                )}
                 <div ref={messagesEndRef} />
               </div>
             </div>

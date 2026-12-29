@@ -13,7 +13,6 @@ import NewTabPage from "./pages/NewTabPage";
 import ChatPage from "./pages/ChatPage";
 import { useLoadingText } from "./hooks/useLoadingText";
 import { useImageAttachment } from "./hooks/useImageAttachment";
-import { classifyAsTask, useTaskSuggestion } from "./hooks/useTaskSuggestion";
 import HistoryPage, { type HistoryEntry } from "./pages/HistoryPage";
 import CookiesPage from "./pages/CookiesPage";
 import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/ContextMenu";
@@ -30,10 +29,9 @@ const HISTORY_URL = "indus://history";
 const COOKIES_URL = "indus://cookies";
 const SETTINGS_URL = "indus://settings";
 const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
-const HISTORY_STORAGE_KEY = "indus-browser.history.v1";
-const SIDEBAR_SESSIONS_STORAGE_KEY = "indus-browser.sidebar-sessions.v1";
 
-// Auto mode asks Jev whether each message is a browser task (run the agent) or chat (reply).
+// Auto: the chat model answers each message, or hands it to the agent (its run_browser_task tool).
+// Chat offers the same tool; a chat that hands over a task goes back to chat when the run ends.
 type AssistantMode = 'agent' | 'chat' | 'auto';
 const ASSISTANT_MODE_LABELS: Record<AssistantMode, string> = { auto: 'Auto', agent: 'Agent', chat: 'Chat' };
 const DEVTOOLS_WIDTH_STORAGE_KEY = "indus-browser.devtools-width.v1";
@@ -103,16 +101,6 @@ function tabDisplayTitle(tab: { url: string; title?: string }) {
   if (isCookiesUrl(tab.url)) return "Cookies and site data";
   if (isSettingsUrl(tab.url)) return "Settings";
   return tab.title || tab.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
-}
-
-function loadHistory(): HistoryEntry[] {
-  if (IS_INCOGNITO) return [];
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
 }
 
 // Main owns the tabs now (src/tabManager.ts). What the UI renders is main's TabSnapshot.
@@ -348,12 +336,17 @@ function App() {
     if (restoredId) focusTabContent(restoredId);
   }
 
+  // Browsing history lives in main (src/sessionStore.ts HistoryStore); `history` below is this
+  // window's copy for the History page and the address bar, updated by `history:changed`.
   function recordHistoryVisit(url: string) {
     if (IS_INCOGNITO || isInternalUrl(url)) return;
-    setHistory((prev) => {
-      if (prev[0]?.url === url) return prev;
-      return [{ url, title: url, visitedAt: Date.now() }, ...prev].slice(0, 500);
-    });
+    window.api?.history.add(url);
+  }
+
+  /** A page's title, for its history entry (main names the newest entry if it is that page). */
+  function recordHistoryTitle(url: string, title: string) {
+    if (IS_INCOGNITO || !title) return;
+    window.api?.history.setTitle(url, title);
   }
 
   // Main's tab state (src/tabManager.ts); the first copy is fetched synchronously so the
@@ -582,10 +575,8 @@ function App() {
           recordHistoryVisit(event.url);
           break;
         case "title":
-          setHistory((prev) => {
-            if (prev.length === 0 || prev[0].url !== event.url || prev[0].title === event.title) return prev;
-            return [{ ...prev[0], title: event.title }, ...prev.slice(1)];
-          });
+          // Main names its newest history entry; `history:changed` updates this window's copy.
+          recordHistoryTitle(event.url, event.title);
           break;
         case "context-menu":
           openPageContextMenu(event.tabId, event.params);
@@ -638,16 +629,17 @@ function App() {
   }, [showMouseCoords]);
   // A 'mode' message marks where the conversation switched between chat and the agent; its text is the side it switched to.
   // A 'view' message marks how the agent sees the page from there on: 'dom', 'visual', or a one-off 'screenshot'.
-  type ChatMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'mode' | 'view'; text: string };
+  type ChatMessage = SessionMessage;
+  // ---- Sidebar sessions ---------------------------------------------------------
+  // Main owns the conversations (src/sessionStore.ts): their messages, the agent's notes and
+  // checklist, status and title. This UI shows the open one and sends intents (send, stop,
+  // resume, rename, delete); updates arrive as `sessions:*` events. Nothing is stored here.
+  // The open conversation's messages, as main last sent them.
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  // The agent's notepad, mirrored live from main, where it lives in the conversation's
-  // transcript (agent/transcript.ts). Saved with the sidebar conversation for display.
+  // The open conversation's agent notepad and checklist (they live in its transcript in main).
   const [agentNotes, setAgentNotes] = useState('');
-  // Each conversation's agent checklist (plan tool), mirrored from main's `agent:plan`.
-  const [agentChecklists, setAgentChecklists] = useState<Record<string, { text: string; done: boolean }[]>>({});
+  const [currentChecklist, setCurrentChecklist] = useState<SessionChecklistItem[]>([]);
   const [isChecklistOpen, setIsChecklistOpen] = useState(true);
-  // Conversations whose last agent run ended resumable (error, step budget, stuck): they show a Resume button.
-  const [resumableSessions, setResumableSessions] = useState<Record<string, true>>({});
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
   const [expandedNotes, setExpandedNotes] = useState<Set<number>>(new Set());
   // Task tips the agent has been sent in this conversation (automatic or asked for), newest last.
@@ -666,35 +658,15 @@ function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [agentCursor, setAgentCursor] = useState<{ x: number; y: number } | null>(null);
   const [showAssistant, setShowAssistant] = useState(false);
+  // The open conversation's mode (a new conversation keeps the last one picked).
   const [assistantMode, setAssistantMode] = useState<AssistantMode>('agent');
-  // Chat-mode conversation history sent to the conversant backend (separate from
-  // chatMessages, which also mixes in agent-mode action steps).
-  const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
-  const [isChatLoading, setIsChatLoading] = useState(false);
-  const [chatStreamingReply, setChatStreamingReply] = useState<string | null>(null);
-  const taskSuggestion = useTaskSuggestion();
+  // Chat replies being written, by conversation.
+  const [chatStreams, setChatStreams] = useState<Record<string, string>>({});
 
-  type SidebarSession = {
-    id: string;
-    mode: AssistantMode;
-    title: string;
-    messages: ChatMessage[];
-    chatHistory: { role: 'user' | 'assistant'; content: string }[];
-    /** The agent's notepad for this conversation; carried into every run in it. */
-    agentNotes?: string;
-    /** Set once an agent title has been generated, so it isn't requested again. */
-    titled?: boolean;
-    updatedAt: number;
-  };
-
-  const [sidebarSessions, setSidebarSessions] = useState<SidebarSession[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(SIDEBAR_SESSIONS_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Every conversation's summary (the session list), by id.
+  const [sessionSummaries, setSessionSummaries] = useState<Record<string, SessionSummary>>({});
+  const sidebarSessions = Object.values(sessionSummaries).sort((a, b) => b.updatedAt - a.updatedAt);
+  // A new conversation gets its id here; main creates it with the first message.
   const [currentSessionId, setCurrentSessionIdState] = useState<string>(() => crypto.randomUUID());
   // Agent events arrive in listeners registered once, so they read the open conversation from here.
   const currentSessionIdRef = useRef(currentSessionId);
@@ -702,100 +674,154 @@ function App() {
     currentSessionIdRef.current = id;
     setCurrentSessionIdState(id);
   }
+  // The conversation whose view is being fetched: its message events are already in the answer.
+  const loadingSessionRef = useRef<string | null>(null);
   const [showSessionHistory, setShowSessionHistory] = useState(false);
-  // Read by agent event listeners, which are registered once.
-  const assistantModeRef = useRef(assistantMode);
-  assistantModeRef.current = assistantMode;
-  // Conversations that were in Chat mode when a task was handed to the agent; they go back to Chat when it finishes.
-  const handedOffSessionsRef = useRef(new Set<string>());
+  const currentSummary = sessionSummaries[currentSessionId];
+  const isChatLoading = !!currentSummary?.chatBusy;
+  const chatStreamingReply = chatStreams[currentSessionId] ?? null;
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_SESSIONS_STORAGE_KEY, JSON.stringify(sidebarSessions));
-    } catch {
-      // Ignore storage failures and keep the browser usable.
-    }
-  }, [sidebarSessions]);
-
-  // Agent sessions start out titled with the first words of the task; a short generated title replaces that.
-  function requestSessionTitle(sessionId: string, text: string) {
-    window.api?.generateSessionTitle(text).then(result => {
-      if (!result || result.error || !result.title) return;
-      setSidebarSessions(prev => prev.map(s => s.id === sessionId ? { ...s, title: result.title, titled: true } : s));
-    }).catch(() => {});
+  /** Shows conversation `id`: its view comes from main. */
+  function loadSession(id: string) {
+    loadingSessionRef.current = id;
+    window.api?.sessions.get(id).then(view => {
+      if (currentSessionIdRef.current !== id) return;
+      loadingSessionRef.current = null;
+      if (!view) {
+        startNewSidebarSession();
+        return;
+      }
+      setChatMessages(view.messages);
+      setAgentNotes(view.notes);
+      setCurrentChecklist(view.checklist);
+      setAssistantMode(view.mode);
+    }).catch(() => {
+      if (loadingSessionRef.current === id) loadingSessionRef.current = null;
+    });
   }
 
-  const titleRequestedRef = useRef(new Set<string>());
-  const sidebarSessionsRef = useRef(sidebarSessions);
-  sidebarSessionsRef.current = sidebarSessions;
-
-  useEffect(() => {
-    if (chatMessages.length === 0) return;
-    const firstUserMessage = chatMessages.find(m => m.role === 'user')?.text;
-    // Also covers a chat that was handed to the agent: it starts as a chat session, so it's titled once the agent is running in it.
-    const alreadyTitled = sidebarSessionsRef.current.find(s => s.id === currentSessionId)?.titled;
-    if (assistantMode !== 'chat' && firstUserMessage && !alreadyTitled && !titleRequestedRef.current.has(currentSessionId)) {
-      titleRequestedRef.current.add(currentSessionId);
-      requestSessionTitle(currentSessionId, firstUserMessage);
-    }
-    const title = firstUserMessage?.slice(0, 40) || (assistantMode === 'agent' ? 'Agent task' : ASSISTANT_MODE_LABELS[assistantMode]);
-
-    setSidebarSessions(prev => {
-      const existing = prev.find(s => s.id === currentSessionId);
-      let updated: SidebarSession[];
-      if (existing) {
-        updated = prev.map(s =>
-          s.id === currentSessionId ? { ...s, mode: assistantMode, messages: chatMessages, chatHistory, agentNotes, updatedAt: Date.now() } : s
-        );
-      } else {
-        updated = [
-          { id: currentSessionId, mode: assistantMode, title, messages: chatMessages, chatHistory, agentNotes, updatedAt: Date.now() },
-          ...prev,
-        ];
-      }
-      updated.sort((a, b) => b.updatedAt - a.updatedAt);
-      return updated.slice(0, 100);
-    });
-  }, [chatMessages, agentNotes]);
-
-  function startNewSidebarSession() {
+  function resetConversationView() {
     setChatMessages([]);
-    setChatHistory([]);
     setAgentNotes('');
+    setCurrentChecklist([]);
     setReceivedTips([]);
     setExpandedTips(new Set());
     setExpandedNotes(new Set());
     setToggledNotices(new Set());
+    setExpandedAgentGroups(new Set());
+    setChatApproval(null);
+  }
+
+  function startNewSidebarSession() {
+    resetConversationView();
     setChatInput("");
-    taskSuggestion.clear();
+    loadingSessionRef.current = null;
     setCurrentSessionId(crypto.randomUUID());
     setShowSessionHistory(false);
   }
 
-  function openSidebarSession(session: SidebarSession) {
-    setChatMessages(session.messages);
-    setChatHistory(session.chatHistory);
-    setAgentNotes(session.agentNotes ?? '');
-    setReceivedTips([]);
-    setExpandedTips(new Set());
-    setExpandedNotes(new Set());
-    setToggledNotices(new Set());
+  function openSidebarSession(session: SessionSummary) {
+    resetConversationView();
     setAssistantMode(session.mode);
     setCurrentSessionId(session.id);
     setShowSessionHistory(false);
-    taskSuggestion.clear();
+    loadSession(session.id);
   }
 
   function deleteSidebarSession(sessionId: string) {
-    if (runningAgentsRef.current[sessionId]) {
-      window.api?.stopAgent(sessionId);
-      setAgentRunState(sessionId, null);
-    }
-    setSidebarSessions(prev => prev.filter(s => s.id !== sessionId));
-    if (sessionId === currentSessionId) {
-      startNewSidebarSession();
-    }
+    window.api?.sessions.remove(sessionId);
+    setAgentRunState(sessionId, null);
+    if (sessionId === currentSessionIdRef.current) startNewSidebarSession();
   }
+
+  // The session list, then its changes.
+  useEffect(() => {
+    let cancelled = false;
+    const applyRunState = (summary: SessionSummary) => {
+      const state = summary.status === 'running' ? { paused: false } : summary.status === 'paused' ? { paused: true } : null;
+      const current = runningAgentsRef.current[summary.id];
+      if (!!state !== !!current || (state && current && state.paused !== current.paused)) setAgentRunState(summary.id, state);
+    };
+    window.api?.sessions.list().then(list => {
+      if (cancelled) return;
+      setSessionSummaries(prev => {
+        const next = { ...prev };
+        for (const summary of list) if (!next[summary.id]) next[summary.id] = summary;
+        return next;
+      });
+      list.forEach(summary => {
+        applyRunState(summary);
+        if (!knownModes.has(summary.id)) knownModes.set(summary.id, summary.mode);
+      });
+    }).catch(() => {});
+    // The last mode main reported per conversation. The picker follows only changes main makes
+    // (a chat handing a task to the agent and getting it back); a conversation takes the picked
+    // mode with its next message.
+    const knownModes = new Map<string, SessionMode>();
+    const offSummary = window.api?.sessions.onSummary(summary => {
+      setSessionSummaries(prev => ({ ...prev, [summary.id]: summary }));
+      applyRunState(summary);
+      const previous = knownModes.get(summary.id);
+      knownModes.set(summary.id, summary.mode);
+      if (previous && previous !== summary.mode && summary.id === currentSessionIdRef.current) setAssistantMode(summary.mode);
+    });
+    const offRemoved = window.api?.sessions.onRemoved(id => {
+      setSessionSummaries(prev => {
+        if (!prev[id]) return prev;
+        const { [id]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setAgentRunState(id, null);
+      if (id === currentSessionIdRef.current) startNewSidebarSession();
+    });
+    const offMessages = window.api?.sessions.onMessages((id, from, messages) => {
+      if (id !== currentSessionIdRef.current || loadingSessionRef.current === id) return;
+      setChatMessages(prev => {
+        if (from <= prev.length) return [...prev.slice(0, from), ...messages];
+        // Missed an update: fetch the whole view again.
+        queueMicrotask(() => loadSession(id));
+        return prev;
+      });
+    });
+    let flashTimer: ReturnType<typeof setTimeout> | undefined;
+    const offDetail = window.api?.sessions.onDetail((id, detail) => {
+      if (id !== currentSessionIdRef.current) return;
+      setCurrentChecklist(detail.checklist);
+      setAgentNotes(prev => {
+        if (detail.notes && detail.notes !== prev) {
+          setNotepadFlash(true);
+          clearTimeout(flashTimer);
+          flashTimer = setTimeout(() => setNotepadFlash(false), 1200);
+        }
+        return detail.notes;
+      });
+    });
+    const offStream = window.api?.sessions.onStream((id, delta) => {
+      setChatStreams(prev => {
+        if (delta === null) {
+          if (!(id in prev)) return prev;
+          const { [id]: _done, ...rest } = prev;
+          return rest;
+        }
+        return { ...prev, [id]: (prev[id] ?? '') + delta };
+      });
+    });
+    const offChatApproval = window.api?.sessions.onChatApproval((sessionId, request) => setChatApproval({ sessionId, request }));
+    const offChatApprovalCleared = window.api?.sessions.onChatApprovalCleared((sessionId, id) => {
+      setChatApproval(prev => (prev && prev.sessionId === sessionId && prev.request.id === id ? null : prev));
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(flashTimer);
+      offSummary?.();
+      offRemoved?.();
+      offMessages?.();
+      offDetail?.();
+      offStream?.();
+      offChatApproval?.();
+      offChatApprovalCleared?.();
+    };
+  }, []);
 
   function formatSessionDate(timestamp: number): string {
     const date = new Date(timestamp);
@@ -812,7 +838,26 @@ function App() {
   const findInputRef = useRef<HTMLInputElement>(null);
   type DownloadEntry = { id: string; filename: string; percent: number | null; done: boolean; success?: boolean; path?: string };
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  useEffect(() => {
+    if (IS_INCOGNITO) return;
+    let cap = 3000;
+    let cancelled = false;
+    window.api?.history.list().then(result => {
+      if (cancelled) return;
+      cap = result.cap;
+      setHistory(result.entries);
+    }).catch(() => {});
+    const off = window.api?.history.onChanged(change => {
+      if (change.type === 'add') setHistory(prev => [change.entry, ...prev].slice(0, cap));
+      else if (change.type === 'title') setHistory(prev => prev[0]?.url === change.url ? [{ ...prev[0], title: change.title }, ...prev.slice(1)] : prev);
+      else setHistory([]);
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
   const [showAssistantMenu, setShowAssistantMenu] = useState(false);
   const [platform, setPlatform] = useState<'win32' | 'darwin' | 'linux'>('win32');
   const [tabWidth, setTabWidth] = useState(240);
@@ -826,7 +871,6 @@ function App() {
   // The notepad and tips belong to the agent, so they show only while the conversation is on the agent's side.
   const showAgentPanels = !showSessionHistory
     && (assistantMode === 'agent' || (assistantMode === 'auto' && lastRoute(chatMessages) === 'agent'));
-  const currentChecklist = agentChecklists[currentSessionId] ?? [];
 
   function setAgentRunState(sessionId: string, state: { paused: boolean } | null) {
     const next = { ...runningAgentsRef.current };
@@ -852,7 +896,7 @@ function App() {
   const approvalsElsewhere = Object.keys(pendingApprovals).filter(id => id !== currentSessionId && pendingApprovals[id].length > 0);
   const anyApprovalPending = Object.values(pendingApprovals).some(list => list.length > 0);
   // The chat's read_page tool asking to share the open page (PLAN.md 1.5).
-  const [chatApproval, setChatApproval] = useState<{ requestId: string; request: ActionApprovalRequest } | null>(null);
+  const [chatApproval, setChatApproval] = useState<{ sessionId: string; request: ActionApprovalRequest } | null>(null);
   // Approval mode quick switch; INDUS_APPROVAL_MODE, when set, overrides the setting for this launch.
   const [showApprovalMenu, setShowApprovalMenu] = useState(false);
   const [approvalOverride, setApprovalOverride] = useState<ApprovalMode | null>(null);
@@ -920,14 +964,6 @@ function App() {
   const agentTabsRef = useRef<Record<string, string>>(tabsState.agentTabs);
   const agentTabBySession = tabsState.agentTabs;
 
-  /** Applies `update` to a conversation's messages: live if it's the open one, else in its saved session. */
-  function updateSessionMessages(sessionId: string, update: (messages: ChatMessage[]) => ChatMessage[]) {
-    if (sessionId === currentSessionIdRef.current) {
-      setChatMessages(update);
-    } else {
-      setSidebarSessions(prev => prev.map(s => s.id === sessionId ? { ...s, messages: update(s.messages), updatedAt: Date.now() } : s));
-    }
-  }
   const [expandedAgentGroups, setExpandedAgentGroups] = useState<Set<number>>(new Set());
 
   function toggleAgentGroup(startIndex: number) {
@@ -999,140 +1035,20 @@ function App() {
   }
 
   /**
-   * The conversation as the chat model should see it. Built from everything in the session, so
-   * what the agent did (its steps, answer or warning) is known after switching back to chat.
-   */
-  function buildChatPayloadHistory(messages: ChatMessage[], latest: string): { role: 'user' | 'assistant'; content: string }[] {
-    const clip = (text: string, max: number) => {
-      const flat = text.replace(/\s+/g, ' ').trim();
-      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-    };
-    const out: { role: 'user' | 'assistant'; content: string }[] = [];
-    const push = (role: 'user' | 'assistant', content: string) => {
-      const last = out[out.length - 1];
-      if (last && last.role === role) last.content += `\n${content}`;
-      else out.push({ role, content });
-    };
-    let steps: string[] = [];
-    let agentRan = false;
-    const flushSteps = () => {
-      if (steps.length === 0) return;
-      const shown = steps.slice(-8).map(s => clip(s, 160));
-      const label = steps.length > shown.length ? `last ${shown.length} of ${steps.length} steps` : 'steps';
-      push('assistant', `[Browser agent actions taken (${label}): ${shown.join(' → ')}]`);
-      steps = [];
-    };
-    for (const m of messages) {
-      if (m.role === 'agent') { steps.push(m.text); agentRan = true; continue; }
-      if (m.role === 'user') { flushSteps(); agentRan = false; push('user', m.text); continue; }
-      if (m.role === 'reply') {
-        flushSteps();
-        push('assistant', agentRan ? `[Browser agent finished and answered]: ${m.text}` : m.text);
-        agentRan = false;
-        continue;
-      }
-      if (m.role === 'warning' && agentRan) { flushSteps(); push('assistant', `[Browser agent stopped with a warning]: ${clip(m.text, 600)}`); }
-    }
-    flushSteps();
-    push('user', latest);
-    return out;
-  }
-
-  async function requestChatReply(history: { role: 'user' | 'assistant'; content: string }[], imageUrl?: string) {
-    setIsChatLoading(true);
-    try {
-      let accumulated = "";
-      const result = await window.api?.chatStreamRequest(
-        { agentRole: "conversant", messages: history, activeTab: activeTabForChat(), ...(imageUrl ? { imageUrl } : {}) },
-        (delta: string) => {
-          accumulated += delta;
-          setIsChatLoading(false);
-          setChatStreamingReply(accumulated);
-        },
-        (event) => setChatApproval(event),
-        (event) => setChatApproval(prev => (prev && prev.request.id === event.id ? null : prev)),
-      );
-
-      if (result && !result.error) {
-        const replyText = accumulated || (typeof result.data?.reply === "string" ? result.data.reply : "");
-        if (replyText) {
-          setChatMessages(prev => [...prev, { role: 'reply', text: replyText }]);
-          setChatHistory(prev => [...prev, { role: 'assistant', content: replyText }]);
-        }
-      } else {
-        setChatMessages(prev => [...prev, { role: 'warning', text: `Chat error: ${result?.text || "unknown error"}` }]);
-      }
-    } catch (error) {
-      setChatMessages(prev => [...prev, { role: 'warning', text: `Network error: ${String(error)}` }]);
-    } finally {
-      setChatApproval(null);
-      setChatStreamingReply(null);
-      setIsChatLoading(false);
-    }
-  }
-
-  /**
    * Hands a task to the agent. `chatTabHistory` is the conversation from the full-page
-   * Chat tab when the task comes from there; otherwise the sidebar conversation is used.
+   * Chat tab when the task comes from there; otherwise main passes this conversation's chat along.
    */
-  function startAgentRun(taskText: string, chatTabHistory?: { role: 'user' | 'assistant'; content: string }[]) {
+  function startAgentRun(taskText: string, chatTabHistory?: ChatTurn[]) {
     // The agent drives the regular window; main ignores requests from incognito ones.
     if (IS_INCOGNITO) return;
-    // The chat that led here, which the agent hasn't seen: the Chat tab's conversation, or this one's chat turns.
-    const chatContext = [...(chatTabHistory ?? chatTurnsSinceAgent(chatMessages))];
-    // A handoff often repeats the last chat message as the task; the task itself is sent anyway.
-    const lastTurn = chatContext[chatContext.length - 1];
-    if (lastTurn?.role === 'user' && lastTurn.content.trim() === taskText.trim()) chatContext.pop();
-    // A task from the Chat tab isn't in this conversation yet, so show it before the switch.
-    const handoff: ChatMessage[] = [...(chatTabHistory ? [{ role: 'user' as const, text: taskText }] : []), { role: 'mode', text: 'agent' }];
-
-    taskSuggestion.clear();
-    setShowAssistant(true);
-    // Auto mode already runs tasks itself, so it stays in Auto; a chat continues as an agent conversation.
-    if (assistantMode === 'chat') {
-      handedOffSessionsRef.current.add(currentSessionIdRef.current);
-      setAssistantMode('agent');
-    }
-    setChatMessages(prev => [...prev, ...handoff]);
-    launchAgent(taskText, chatContext);
-  }
-
-  /**
-   * Starts the open conversation's agent on `text`. It works in its own tab (a chat or
-   * history page can't be used, so it gets a new tab then), and keeps running if you
-   * switch conversations or tabs. Main keeps the conversation's transcript, so earlier
-   * agent turns aren't sent along; `chatContext` is chat the agent hasn't seen.
-   */
-  function launchAgent(text: string, chatContext: { role: 'user' | 'assistant'; content: string }[] = []) {
     const sessionId = currentSessionIdRef.current;
+    setShowAssistant(true);
+    setShowSessionHistory(false);
+    // Auto mode already runs tasks itself, so it stays in Auto; a chat continues as an agent
+    // conversation until the run ends (main switches it, and back).
+    if (assistantMode === 'chat') setAssistantMode('agent');
     setAgentRunState(sessionId, { paused: false });
-    setSessionResumable(sessionId, false);
-    window.api?.runAgentInstruction({ sessionId, text, ...(chatContext.length > 0 ? { chatContext } : {}) });
-  }
-
-  /**
-   * The chat turns at the end of `messages` that the agent wasn't part of: those after the
-   * conversation last switched to chat (or since it started, in a conversation that began as chat).
-   * Empty when the agent was the last to act.
-   */
-  function chatTurnsSinceAgent(messages: ChatMessage[]): { role: 'user' | 'assistant'; content: string }[] {
-    if (lastRoute(messages) !== 'chat') return [];
-    const turns: { role: 'user' | 'assistant'; content: string }[] = [];
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m.role === 'mode' || m.role === 'agent' || m.role === 'warning') break;
-      if (m.role === 'user') turns.unshift({ role: 'user', content: m.text });
-      else if (m.role === 'reply') turns.unshift({ role: 'assistant', content: m.text });
-    }
-    return turns;
-  }
-
-  function setSessionResumable(sessionId: string, resumable: boolean) {
-    setResumableSessions(prev => {
-      if (!!prev[sessionId] === resumable) return prev;
-      const { [sessionId]: _old, ...rest } = prev;
-      return resumable ? { ...rest, [sessionId]: true } : rest;
-    });
+    void window.api?.sessions.runTask({ sessionId, text: taskText, mode: assistantMode, ...(chatTabHistory ? { chatContext: chatTabHistory } : {}) });
   }
 
   /** Continues the open conversation's last run where it stopped (same transcript; PLAN.md 2.7). */
@@ -1140,7 +1056,6 @@ function App() {
     const sessionId = currentSessionIdRef.current;
     // Main claims the agent's tab when it resumes (TabManager.claimAgentTab).
     setAgentRunState(sessionId, { paused: false });
-    setSessionResumable(sessionId, false);
     window.api?.resumeAgent(sessionId);
   }
 
@@ -1158,94 +1073,44 @@ function App() {
     return sawReply ? 'chat' : null;
   }
 
-  /**
-   * Called when a conversation's agent run ends. In Auto (and in a Chat conversation that
-   * was handed to the agent) the conversation goes back to chat, which is marked in it.
-   */
-  function returnToChat(sessionId: string) {
-    const isOpen = sessionId === currentSessionIdRef.current;
-    const handedOff = handedOffSessionsRef.current.delete(sessionId);
-    const mode = isOpen ? assistantModeRef.current : sidebarSessionsRef.current.find(s => s.id === sessionId)?.mode;
-    if (!handedOff && mode !== 'auto') return;
-    updateSessionMessages(sessionId, prev => {
-      const last = prev[prev.length - 1];
-      return last?.role === 'mode' && last.text === 'chat' ? prev : [...prev, { role: 'mode', text: 'chat' }];
-    });
-    if (!handedOff) return;
-    if (isOpen) setAssistantMode('chat');
-    else setSidebarSessions(prev => prev.map(s => s.id === sessionId ? { ...s, mode: 'chat' } : s));
-  }
-
-  /** A switch marker if a message going to `route` changes sides from the conversation so far (`messages`). */
-  function routeSwitchNotice(route: 'agent' | 'chat', messages: ChatMessage[]): ChatMessage[] {
-    // A new conversation starts on its mode's side (Auto starts as chat).
-    const previous = lastRoute(messages) ?? (assistantMode === 'agent' ? 'agent' : 'chat');
-    return previous === route ? [] : [{ role: 'mode', text: route }];
-  }
-
+  /** Sends the typed message; main gives it to chat or to the agent by the conversation's mode. */
   async function handleAgentSend() {
     const text = chatInput.trim();
     if (!text) return;
-    if (assistantMode !== 'agent' && isChatLoading) return;
+    // In Auto, a message sent while this conversation's agent is running is a follow-up for it.
+    const toAgent = assistantMode === 'agent' || (assistantMode === 'auto' && isAgentRunning);
+    if (!toAgent && isChatLoading) return;
 
     setChatInput("");
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
 
-    // In Auto, a message sent while this conversation's agent is running is a follow-up for it.
-    if (assistantMode === 'agent' || (assistantMode === 'auto' && isAgentRunning)) {
-      setChatMessages(prev => [...prev, { role: 'user', text }, ...routeSwitchNotice('agent', chatMessages)]);
-      // Main appends it to the conversation's transcript, so a follow-up like "I meant
-      // wired earphones" is read against the earlier request rather than on its own.
-      launchAgent(text, chatTurnsSinceAgent(chatMessages));
+    const sessionId = currentSessionIdRef.current;
+    if (toAgent && !IS_INCOGNITO) {
+      // Main claims the agent's tab (the one you're on) when the run starts (TabManager.claimAgentTab).
+      setAgentRunState(sessionId, { paused: false });
+    }
+    const attachedImage = toAgent ? null : imageAttachment.pendingImage;
+    if (!toAgent) imageAttachment.clear();
+    const result = await window.api?.sessions.send({
+      sessionId,
+      text,
+      mode: assistantMode,
+      ...(attachedImage ? { imageUrl: attachedImage.dataUrl } : {}),
+      ...(toAgent ? {} : { activeTab: activeTabForChat() }),
+    });
+    if (result?.error) {
+      if (toAgent) setAgentRunState(sessionId, null);
+      if (sessionId === currentSessionIdRef.current) setChatInput(prev => prev || text);
       return;
     }
-
-    const attachedImage = imageAttachment.pendingImage;
-    imageAttachment.clear();
-    taskSuggestion.clear();
-    setChatMessages(prev => [...prev, { role: 'user', text }]);
-
-    if (assistantMode === 'auto') {
-      // The agent can't use an attached image, so a message with one is always chat.
-      const sessionId = currentSessionIdRef.current;
-      setIsChatLoading(true);
-      const isTask = !attachedImage && await classifyAsTask(text);
-      if (sessionId !== currentSessionIdRef.current) {
-        // You switched conversations while Jev was deciding; don't act in the new one.
-        setIsChatLoading(false);
-        return;
-      }
-      const notice = routeSwitchNotice(isTask ? 'agent' : 'chat', chatMessages);
-      if (notice.length) setChatMessages(prev => [...prev, ...notice]);
-      if (isTask) {
-        setIsChatLoading(false);
-        launchAgent(text, chatTurnsSinceAgent(chatMessages));
-        return;
-      }
-      // Agent runs add to this conversation too, so chat replies are built from all of it
-      // (chatHistory only has the chat turns).
-      setChatHistory(prev => [...prev, { role: 'user', content: text }]);
-      await requestChatReply(buildChatPayloadHistory(chatMessages, text), attachedImage?.dataUrl);
-      return;
-    }
-
-    // Chat mode
-    const notice = routeSwitchNotice('chat', chatMessages);
-    if (notice.length) setChatMessages(prev => [...prev, ...notice]);
-    setChatHistory([...chatHistory, { role: 'user' as const, content: text }]);
-
-    // Built from the whole conversation, so anything the agent did earlier is part of it.
-    await requestChatReply(buildChatPayloadHistory(chatMessages, text), attachedImage?.dataUrl);
-    taskSuggestion.suggest(text);
   }
 
   // Stop / pause / resume act on the open conversation's agent only.
   function handleAgentStop() {
     window.api?.stopAgent(currentSessionId);
     setAgentRunState(currentSessionId, null);
-    returnToChat(currentSessionId);
     setAgentCursor(null);
   }
 
@@ -1268,31 +1133,12 @@ function App() {
     return () => cleanup?.();
   }, []);
 
+  // Main records the run's messages and status in the session; this only ends the live parts.
   useEffect(() => {
-    const cleanup = window.api?.onAgentAction((_event: any, sessionId: string, description: string) => {
-      updateSessionMessages(sessionId, prev => [...prev, { role: 'agent', text: description }]);
-    });
-    return () => cleanup?.();
-  }, []);
-
-  useEffect(() => {
-    const cleanup = window.api?.onAgentDone((_event: any, sessionId: string, answer: string) => {
+    const cleanup = window.api?.onAgentDone((_event: any, sessionId: string) => {
       setAgentRunState(sessionId, null);
       removeApproval(sessionId);
       if (sessionId === currentSessionIdRef.current) setAgentCursor(null);
-      if (answer && answer.trim()) {
-        updateSessionMessages(sessionId, prev => [...prev, { role: 'reply', text: answer.trim() }]);
-      }
-      returnToChat(sessionId);
-    });
-    return () => cleanup?.();
-  }, []);
-
-  useEffect(() => {
-    const cleanup = window.api?.onAgentWarn((_event: any, sessionId: string, message: string) => {
-      if (message && message.trim()) {
-        updateSessionMessages(sessionId, prev => [...prev, { role: 'warning', text: message.trim() }]);
-      }
     });
     return () => cleanup?.();
   }, []);
@@ -1301,50 +1147,6 @@ function App() {
     const cleanup = window.api?.onAgentTip((_event: any, sessionId: string, tip: { id: string; auto: boolean; description: string; text: string }) => {
       if (sessionId !== currentSessionIdRef.current) return;
       setReceivedTips(prev => [...prev.filter(t => t.id !== tip.id), tip]);
-    });
-    return () => cleanup?.();
-  }, []);
-
-  useEffect(() => {
-    let flashTimer: ReturnType<typeof setTimeout> | undefined;
-    const cleanup = window.api?.onAgentNotes((_event: any, sessionId: string, notes: string) => {
-      if (sessionId !== currentSessionIdRef.current) {
-        setSidebarSessions(prev => prev.map(s => s.id === sessionId ? { ...s, agentNotes: notes } : s));
-        return;
-      }
-      setAgentNotes(notes);
-      if (notes) {
-        setNotepadFlash(true);
-        clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => setNotepadFlash(false), 1200);
-      }
-    });
-    return () => {
-      clearTimeout(flashTimer);
-      cleanup?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const cleanupPlan = window.api?.onAgentPlan((_event: any, sessionId: string, items: { text: string; done: boolean }[]) => {
-      setAgentChecklists(prev => ({ ...prev, [sessionId]: Array.isArray(items) ? items : [] }));
-    });
-    const cleanupResumable = window.api?.onAgentResumable((_event: any, sessionId: string, resumable: boolean) => {
-      setSessionResumable(sessionId, resumable === true);
-    });
-    return () => {
-      cleanupPlan?.();
-      cleanupResumable?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const cleanup = window.api?.onAgentMode((_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => {
-      updateSessionMessages(sessionId, prev => {
-        // A run starts by announcing its mode; don't repeat it if nothing happened since the same line.
-        const last = prev[prev.length - 1];
-        return last?.role === 'view' && last.text === mode ? prev : [...prev, { role: 'view', text: mode }];
-      });
     });
     return () => cleanup?.();
   }, []);
@@ -1834,15 +1636,6 @@ function App() {
 
   // Tabs pages open (target=_blank, window.open, Ctrl/middle-click) are placed by main
   // (TabManager.openFromPage), which also hands them to an agent driving the opener.
-
-  useEffect(() => {
-    if (IS_INCOGNITO) return;
-    try {
-      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore storage failures and keep the browser usable.
-    }
-  }, [history]);
 
   function closeFindBar() {
     const activeTab = tabsRef.current.find((t) => t.isActive);
@@ -2708,7 +2501,7 @@ function App() {
                 <HistoryPage
                   entries={history}
                   onOpenUrl={(url) => addTab(url, { openerId: tab.id })}
-                  onClear={() => setHistory([])}
+                  onClear={() => window.api?.history.clear()}
                   onClose={() => closeTab(tab.id)}
                 />
               </div>
@@ -3238,7 +3031,7 @@ function App() {
                   });
                 })()
               )}
-              {assistantMode !== 'agent' && chatStreamingReply !== null && (
+              {chatStreamingReply !== null && (
                 <div className="chat-message chat-message-reply">
                   <div className="chat-reply-header">
                     <img src={logo} alt="Indus" className="agent-action-logo" />
@@ -3263,31 +3056,19 @@ function App() {
                   onShowTab={agentTabBySession[currentSessionId] ? () => showAgentTab(currentSessionId) : undefined}
                 />
               ))}
-              {chatApproval && (
+              {chatApproval && chatApproval.sessionId === currentSessionId && (
                 <ApprovalCard
                   request={chatApproval.request}
                   title="Share this page with the chat?"
                   onDecide={decision => {
-                    window.api?.respondChatApproval(chatApproval.requestId, chatApproval.request.id, decision);
+                    window.api?.sessions.respondChatApproval(chatApproval.sessionId, chatApproval.request.id, decision);
                     setChatApproval(null);
                   }}
                 />
               )}
-              {assistantMode !== 'agent' && isChatLoading && chatStreamingReply === null && !chatApproval && (
+              {isChatLoading && chatStreamingReply === null && !(chatApproval && chatApproval.sessionId === currentSessionId) && (
                 <div className="chat-message chat-message-reply">
                   <span className="chat-bubble chat-bubble-reply chat-bubble-loading">{chatLoadingText}</span>
-                </div>
-              )}
-              {taskSuggestion.pendingTaskSuggestion && (
-                <div className="task-suggestion-banner">
-                  <span>This looks like a task.</span>
-                  <button
-                    type="button"
-                    className="task-suggestion-button"
-                    onClick={() => startAgentRun(taskSuggestion.pendingTaskSuggestion!)}
-                  >
-                    Switch to Agent
-                  </button>
                 </div>
               )}
               <div ref={chatEndRef} />
@@ -3295,7 +3076,7 @@ function App() {
             )}
 
             <div className="assistant-input-container">
-              {!isAgentRunning && resumableSessions[currentSessionId] && (
+              {!isAgentRunning && currentSummary?.resumable && (
                 <div className="agent-control-row">
                   <button
                     type="button"
@@ -3395,7 +3176,7 @@ function App() {
                   <button
                     className="assistant-send-button"
                     onClick={handleAgentSend}
-                    disabled={assistantMode !== 'agent' && isChatLoading}
+                    disabled={!(assistantMode === 'agent' || (assistantMode === 'auto' && isAgentRunning)) && isChatLoading}
                   >
                     ➤
                   </button>
@@ -3435,7 +3216,7 @@ function App() {
                         <div
                           key={mode}
                           className="assistant-mode-item"
-                          title={mode === 'auto' ? 'Decides for each message whether to chat or run the agent' : undefined}
+                          title={mode === 'auto' ? 'Chat that hands browser tasks to the agent, then comes back' : undefined}
                           onClick={() => { setAssistantMode(mode); setShowAssistantMenu(false); }}
                         >
                           {ASSISTANT_MODE_LABELS[mode]}
