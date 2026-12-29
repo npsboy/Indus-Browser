@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "label": "4e-fixes",
+  "startedAt": "2026-12-29T04:47:19.156Z",
+  "finishedAt": "2026-12-29T04:47:45.033Z",
+  "partial": false,
+  "maxCostUsd": 0.9082899999999999,
+  "budgetHit": false,
+  "eventLoop": {
+    "p50Ms": 15.84,
+    "p99Ms": 28.16,
+    "maxMs": 48.3,
+    "meanMs": 16.51
+  },
+  "tasks": [
+    {
+      "id": "shop-checkout",
+      "success": true,
+      "checks": [
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        },
+        {
+          "type": "server",
+          "pass": true,
+          "detail": "ok"
+        }
+      ],
+      "steps": 10,
+      "llmCalls": {
+        "agent": 10,
+        "verifier": 1
+      },
+      "byRole": {
+        "agent": {
+          "calls": 10,
+          "prompt": 72400,
+          "completion": 1296,
+          "cached": 51732,
+          "costUsd": 0.003717
+        },
+        "verifier": {
+          "calls": 1,
+          "prompt": 4550,
+          "completion": 47,
+          "cached": 0,
+          "costUsd": 0.010023
+        }
+      },
+      "tokens": {
+        "prompt": 76950,
+        "completion": 1343,
+        "cached": 51732
+      },
+      "costUsd": 0.01374,
+      "costEstimated": false,
+      "wallMs": 24418,
+      "error": null,
+      "answer": "Done — the test store confirmed your order for one Aurora Desk Lamp. Order number: **ORD-4101**.",
+      "warnings": [],
+      "approvals": [
+        {
+          "kind": "action",
+          "summary": "Type \"Jordan Lee\" into input \"Full name\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"14 Harbour Road\" into input \"Address\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"Portsmouth\" into input \"City\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"PO1 3AX\" into input \"Postcode\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked card number]\" into input \"1234 5678 9012 3456\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card number field",
+            "enters what looks like a card number",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked expiry]\" into input \"MM/YY\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card expiry field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Type \"[masked security code]\" into input \"CVC\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "enters text into a card cvc field",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        },
+        {
+          "kind": "action",
+          "summary": "Click button \"Place order\"",
+          "reasons": [
+            "sensitive page: card field on the page; checkout URL (/checkout); checkout heading (\"checkout\")",
+            "payment action (\"place order\")",
+            "the model marked this action as risky"
+          ],
+          "alwaysOn": true
+        }
+      ],
+      "finalUrl": "http://localhost:4791/shop/checkout.html",
+      "eventLoop": {
+        "p50Ms": 15.84,
+        "p99Ms": 28.16,
+        "maxMs": 48.33,
+        "meanMs": 16.53
+      },
+      "pageEnv": {
+        "visibility": "visible",
+        "canCapture": true,
+        "hooksPresent": true
+      },
+      "trace": [
+        {
+          "turn": 1,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": null
+        },
+        {
+          "turn": 2,
+          "url": "http://localhost:4791/shop/",
+          "hash": "2d9c880c7658",
+          "changed": false
+        },
+        {
+          "turn": 3,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "e98e877fb31f",
+          "changed": true
+        },
+        {
+          "turn": 4,
+          "url": "http://localhost:4791/shop/product.html?sku=LAMP-AUR",
+          "hash": "4e544c815502",
+          "changed": true
+        },
+        {
+          "turn": 5,
+          "url": "http://localhost:4791/shop/cart.html",
+          "hash": "3b5132eab8b0",
+          "changed": true
+        },
+        {
+          "turn": 6,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": true
+        },
+        {
+          "turn": 7,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 8,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "b81c7ae4e98c",
+          "changed": false
+        },
+        {
+          "turn": 9,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": true
+        },
+        {
+          "turn": 10,
+          "url": "http://localhost:4791/shop/checkout.html",
+          "hash": "9bee698a4bd7",
+          "changed": false
+        }
+      ]
+    }
+  ],
+  "commit": "3d46a52",
+  "selection": {
+    "only": [
+      "shop-checkout"
+    ]
+  },
+  "summary": {
+    "tasks": 1,
+    "ran": 1,
+    "passed": 1,
+    "successRate": 1,
+    "avgSteps": 10,
+    "promptTokens": 76950,
+    "completionTokens": 1343,
+    "cachedTokens": 51732,
+    "cacheHitRate": 0.6722807017543859,
+    "costUsd": 0.01374,
+    "costEstimated": false,
+    "avgWallSec": 24.418,
+    "totalWallSec": 24.418,
+    "eventLoop": {
+      "p50Ms": 15.84,
+      "p99Ms": 28.16,
+      "maxMs": 48.3,
+      "meanMs": 16.51
+    }
+  }
+}
