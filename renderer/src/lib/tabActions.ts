@@ -4,7 +4,7 @@ import { focusUiElement } from "./overlayDocs";
 import { isInternalUrl, isNewTabUrl } from "./internalUrls";
 import { hostnameOf, siteOf } from "./url";
 import { getActiveTab, getGroups, getLiveTabs, getTabs, getWebContentsIdForTab, isClosing, markTabClosing, useTabsStore } from "../stores/tabsStore";
-import { focusAddressBar, omniboxEditing, setAddressBarValue, useOmniboxStore } from "../stores/omniboxStore";
+import { focusAddressBar, guardAddressForNewTab, omniboxEditing, setAddressBarValue, useOmniboxStore } from "../stores/omniboxStore";
 import { showZoomBubble, useChromeStore } from "../stores/chromeStore";
 import { disposeDevTools, isDevToolsOpen, markDevToolsClosed, requestDevTools } from "../stores/devtoolsStore";
 
@@ -36,6 +36,7 @@ export function addTab(newUrl: string, opts: { background?: boolean; openerId?: 
   window.api?.tabs.create({ id, url: newUrl, background: opts.background, openerId: opts.openerId });
 
   if (!opts.background) {
+    guardAddressForNewTab(id, isLoadableUrl ? newUrl : "");
     if (isLoadableUrl) {
       setAddressBarValue(newUrl);
       (document.activeElement as HTMLElement | null)?.blur?.();
@@ -153,6 +154,7 @@ export function newTabInGroup(group: TabGroup) {
   if (group.collapsed) window.api?.tabs.groupUpdate(group.id, { collapsed: false });
   const id = crypto.randomUUID();
   window.api?.tabs.groupNewTab(group.id, id);
+  guardAddressForNewTab(id, "");
   setAddressBarValue("");
   window.requestAnimationFrame(() => focusAddressBar(true));
 }

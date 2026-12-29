@@ -22,9 +22,30 @@ type OmniboxStore = {
   ghostSuffix: string;
 };
 
+/**
+ * A tab was just opened and brought to the front, but main hasn't said so yet: until it does,
+ * the store's "active tab" is still the previous one, and anything that re-reads the address
+ * from it (a state update for another tab, the omnibox losing focus) would flash the previous
+ * tab's URL. The guard answers with the new tab's address meanwhile.
+ */
+const addressGuard: { tabId: string | null; address: string; timer: number | undefined } = { tabId: null, address: "", timer: undefined };
+
+export function guardAddressForNewTab(tabId: string, address: string) {
+  window.clearTimeout(addressGuard.timer);
+  addressGuard.tabId = tabId;
+  addressGuard.address = address;
+  // Never stuck: main answers within a moment, but a lost message mustn't freeze the bar.
+  addressGuard.timer = window.setTimeout(() => { addressGuard.tabId = null; }, 1500);
+}
+
 /** What the address bar shows for the active tab when it isn't being edited. */
 export function activeTabAddress() {
   const activeTab = getActiveTab();
+  if (addressGuard.tabId) {
+    if (activeTab?.id !== addressGuard.tabId) return addressGuard.address;
+    window.clearTimeout(addressGuard.timer);
+    addressGuard.tabId = null;
+  }
   return !activeTab || isNewTabUrl(activeTab.url) ? "" : activeTab.url;
 }
 
@@ -83,7 +104,6 @@ export function leaveAddressBar() {
 // While it isn't being edited, the address bar follows the active tab.
 const off = useTabsStore.subscribe((state, prev) => {
   if (state.tabsState.tabs === prev.tabsState.tabs || omniboxEditing.focused) return;
-  const activeTab = getActiveTab();
-  if (activeTab) setAddressBarValue(isNewTabUrl(activeTab.url) ? "" : activeTab.url);
+  if (getActiveTab()) setAddressBarValue(activeTabAddress());
 });
 import.meta.hot?.dispose(off);
