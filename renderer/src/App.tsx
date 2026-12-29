@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, type MouseEvent as ReactMouseEvent, type ChangeEvent, type RefObject, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, type MouseEvent as ReactMouseEvent, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import "./App.css";
 import logo from "./assets/logos/Logo-Orange.png";
@@ -18,16 +18,17 @@ import CookiesPage from "./pages/CookiesPage";
 import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/ContextMenu";
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
 import { OverlayPortal } from "./lib/overlay";
-import { focusUiElement, useUiBlur } from "./lib/overlayDocs";
+import { focusUiElement } from "./lib/overlayDocs";
+import { useDismiss } from "./hooks/useDismiss";
+import TabFavicon from "./components/TabFavicon";
+import { CHAT_URL, COOKIES_URL, HISTORY_URL, NEW_TAB_URL, SETTINGS_URL, isChatUrl, isCookiesUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl, tabDisplayTitle } from "./lib/internalUrls";
+import { IS_INCOGNITO, PLATFORM } from "./lib/windowConfig";
+import { parseSearchRoute, withTimeout, type ApiResponse } from "./lib/searchRoute";
 import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
 import { ApprovalCard, TakeoverCard } from "./components/ApprovalCard";
 import { APPROVAL_MODE_ALWAYS_ON, APPROVAL_MODE_INFO, APPROVAL_MODE_ORDER } from "./lib/approvalMode";
 
-const NEW_TAB_URL = "indus://newtab";
-const HISTORY_URL = "indus://history";
-const COOKIES_URL = "indus://cookies";
-const SETTINGS_URL = "indus://settings";
 const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
 
 // Auto: the chat model answers each message, or hands it to the agent (its run_browser_task tool).
@@ -35,33 +36,9 @@ const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
 type AssistantMode = 'agent' | 'chat' | 'auto';
 const ASSISTANT_MODE_LABELS: Record<AssistantMode, string> = { auto: 'Auto', agent: 'Agent', chat: 'Chat' };
 const DEVTOOLS_WIDTH_STORAGE_KEY = "indus-browser.devtools-width.v1";
-// This window's identity, fixed for its lifetime (main.ts createWindow).
-// Incognito windows browse in an in-memory partition, record no history and
-// keep their tabs only for the life of the window.
-const WINDOW_CONFIG = window.api?.windowConfig ?? { incognito: false, partition: "persist:indus-browser" };
-const IS_INCOGNITO = WINDOW_CONFIG.incognito;
-const isNewTabUrl = (url: string) => url === NEW_TAB_URL;
-const isChatUrl = (url: string) => url.startsWith("indus://chat");
-const isHistoryUrl = (url: string) => url === HISTORY_URL;
-const isCookiesUrl = (url: string) => url.startsWith(COOKIES_URL);
-const isSettingsUrl = (url: string) => url === SETTINGS_URL;
 
 const TAB_CLOSE_ANIMATION_MS = 150;
 const TAB_GAP = 6;
-
-// Generic globe shown when a page has no favicon (or it fails to load).
-function TabFavicon({ src }: { src?: string | null }) {
-  const [failed, setFailed] = useState(false);
-  if (src && !failed) {
-    return <img src={src} alt="" className="tab-favicon" onError={() => setFailed(true)} />;
-  }
-  return (
-    <svg className="tab-favicon" viewBox="0 0 24 24" fill="none" stroke="#9da0a6" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9S14.5 18.3 12 21c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z" />
-    </svg>
-  );
-}
 
 type OmniboxSuggestion = {
   kind: "search" | "url" | "history" | "tab";
@@ -80,28 +57,6 @@ function friendlyLoadError(code: number, host: string) {
   if (code <= -200 && code > -300) return "Your connection to this site is not private.";
   return "The page couldn’t be loaded.";
 }
-type SearchRoute = {
-  routing: "web-search" | "ai-chat";
-  chatTitle?: string;
-};
-type ApiResponse = {
-  error?: boolean;
-  data?: unknown;
-  status?: number;
-  text?: string;
-};
-
-function isInternalUrl(url: string) {
-  return isNewTabUrl(url) || isChatUrl(url) || isHistoryUrl(url) || isCookiesUrl(url) || isSettingsUrl(url);
-}
-
-function tabDisplayTitle(tab: { url: string; title?: string }) {
-  if (isNewTabUrl(tab.url)) return "New Tab";
-  if (isHistoryUrl(tab.url)) return "History";
-  if (isCookiesUrl(tab.url)) return "Cookies and site data";
-  if (isSettingsUrl(tab.url)) return "Settings";
-  return tab.title || tab.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
-}
 
 // Main owns the tabs now (src/tabManager.ts). What the UI renders is main's TabSnapshot.
 type Tab = TabSnapshot;
@@ -118,93 +73,6 @@ function readLegacyTabs(): unknown {
 }
 
 const EMPTY_TABS_STATE: TabsState = { tabs: [], closedCount: 0, agentTabs: {} };
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timeoutId = window.setTimeout(() => {
-      reject(new Error("Search route request timed out"));
-    }, timeoutMs);
-
-    promise.then(
-      (value) => {
-        window.clearTimeout(timeoutId);
-        resolve(value);
-      },
-      (error) => {
-        window.clearTimeout(timeoutId);
-        reject(error);
-      }
-    );
-  });
-}
-
-function parseSearchRouteJson(text: string): SearchRoute | null {
-  const trimmed = text
-    .trim()
-    .replace(/^```(?:json)?/i, "")
-    .replace(/```$/i, "")
-    .trim();
-
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parseSearchRoute(parsed);
-  } catch {
-    const routingMatch = trimmed.match(/routing\s*[:=]\s*["']?(web-search|ai-chat)["']?/i);
-    if (!routingMatch) return null;
-
-    const chatTitleMatch = trimmed.match(/chatTitle\s*[:=]\s*["']([^"']+)["']/i);
-    return {
-      routing: routingMatch[1] as SearchRoute["routing"],
-      chatTitle: chatTitleMatch?.[1],
-    };
-  }
-}
-
-function parseSearchRoute(value: unknown): SearchRoute | null {
-  if (!value) return null;
-
-  if (typeof value === "string") {
-    return parseSearchRouteJson(value);
-  }
-
-  if (typeof value !== "object") return null;
-
-  const data = value as Record<string, unknown>;
-  if (data.routing === "web-search" || data.routing === "ai-chat") {
-    return {
-      routing: data.routing,
-      chatTitle: typeof data.chatTitle === "string" ? data.chatTitle : undefined,
-    };
-  }
-
-  for (const key of ["reply", "output", "message", "content", "data"]) {
-    const nested = parseSearchRoute(data[key]);
-    if (nested) return nested;
-  }
-
-  return null;
-}
-
-/**
- * Closes a popover on an outside press or when keyboard focus leaves the UI. Clicks into a
- * page view never reach this document, but they do take focus from it. (The popover itself
- * renders in an overlay, so presses inside it don't reach this document either.)
- */
-function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, onClose: () => void) {
-  const onCloseRef = useRef(onClose);
-  useLayoutEffect(() => {
-    onCloseRef.current = onClose;
-  });
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onCloseRef.current();
-    };
-    document.addEventListener("mousedown", onPointerDown, true);
-    return () => document.removeEventListener("mousedown", onPointerDown, true);
-  }, [open, ref]);
-  useUiBlur(open, () => onCloseRef.current());
-}
 
 function App() {
 
@@ -859,7 +727,6 @@ function App() {
     };
   }, []);
   const [showAssistantMenu, setShowAssistantMenu] = useState(false);
-  const [platform, setPlatform] = useState<'win32' | 'darwin' | 'linux'>('win32');
   const [tabWidth, setTabWidth] = useState(240);
   // ---- Agents ---------------------------------------------------------------
   // Each sidebar conversation has its own agent, working in its own tab; several can
@@ -1187,9 +1054,9 @@ function App() {
       reservedSpace += 32;
 
       // Platform specific controls
-      if (platform === 'darwin') {
+      if (PLATFORM === 'darwin') {
         reservedSpace += 80;
-      } else if (platform === 'win32') {
+      } else if (PLATFORM === 'win32') {
         reservedSpace += 150;
       }
 
@@ -1211,21 +1078,9 @@ function App() {
     calculateTabWidth();
     window.addEventListener('resize', calculateTabWidth);
     return () => window.removeEventListener('resize', calculateTabWidth);
-  }, [liveTabCount, platform]);
+  }, [liveTabCount]);
 
   const effectiveTabWidth = frozenTabWidth ?? tabWidth;
-
-  useEffect(() => {
-    // Detect platform
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    if (userAgent.indexOf('mac') !== -1) {
-      setPlatform('darwin');
-    } else if (userAgent.indexOf('linux') !== -1) {
-      setPlatform('linux');
-    } else {
-      setPlatform('win32');
-    }
-  }, []);
 
   function handleReloadActiveTab(ignoreCache = false) {
     const activeTab = tabsRef.current.find((tab) => tab.isActive);
@@ -1564,7 +1419,7 @@ function App() {
         return;
       }
 
-      const chatUrl = new URL("indus://chat");
+      const chatUrl = new URL(CHAT_URL);
       chatUrl.searchParams.set("q", query);
       if (route?.chatTitle?.trim()) {
         chatUrl.searchParams.set("title", route.chatTitle.trim());
@@ -2107,7 +1962,7 @@ function App() {
         </button>
 
         {/* Window Controls - Windows (right side) */}
-        {platform === 'win32' && (
+        {PLATFORM === 'win32' && (
           <div className="window-controls window-controls-windows">
             <button className="win-control" onClick={handleMinimize} title="Minimize">
               <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1" y="4" width="8" height="1" fill="currentColor"/></svg>
@@ -2470,7 +2325,7 @@ function App() {
                   incognito={IS_INCOGNITO}
                   onSearch={handleNewTabSearch}
                   routingError={newTabRoutingError}
-                  onOpenChat={IS_INCOGNITO ? undefined : () => updateTabUrl(tab.id, "indus://chat")}
+                  onOpenChat={IS_INCOGNITO ? undefined : () => updateTabUrl(tab.id, CHAT_URL)}
                 />
               </div>
             );
