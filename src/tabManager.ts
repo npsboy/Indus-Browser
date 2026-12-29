@@ -1308,6 +1308,7 @@ export class TabManager {
                 const foreground = !!this.tab(current)?.isActive;
                 const tabId = this.create(url, { background: !foreground, openerId: current });
                 this.agentTabs.set(sessionId, tabId);
+                this.joinAgentGroup(sessionId, tabId);
                 this.changed();
             },
             navigate: async (url) => {
@@ -1321,21 +1322,21 @@ export class TabManager {
                 if (!target) return false;
                 const foreground = !!this.tab(this.agentTabs.get(sessionId))?.isActive;
                 this.agentTabs.set(sessionId, target.id);
+                this.joinAgentGroup(sessionId, target.id);
                 if (foreground && !target.isActive) this.activate(target.id);
                 this.changed();
                 return true;
             },
             listTabs: async () => this.agentListTabs(sessionId),
+            closeTab: async (number) => this.agentCloseTab(sessionId, number),
         };
     }
-            closeTab: async (number) => this.agentCloseTab(sessionId, number),
 
     // ---- Teardown --------------------------------------------------------------------
 
     private destroy() {
         if (this.destroyed) return;
         if (this.saveTimer && this.opts.storeFile) {
-                this.joinAgentGroup(sessionId, tabId);
             clearTimeout(this.saveTimer);
             void writeStore(this.opts.storeFile, this.tabs, this.groups);
         }
@@ -1349,7 +1350,6 @@ export class TabManager {
             if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
         }
         this.overlays.clear();
-                this.joinAgentGroup(sessionId, target.id);
     }
 }
 
