@@ -32,10 +32,17 @@ function textWidth(text: string): number {
   return width;
 }
 
+/** Tabs an agent's collapsed group keeps out of sight (shown as a stack behind its visible tab). */
+function foldedCount(group: TabGroup, tabs: Tab[]): number {
+  return group.sessionId && group.collapsed ? tabs.filter((t) => t.hidden).length : 0;
+}
+
+const STACK_W = 10;
+
 function chipWidth(group: TabGroup): number {
   const name = group.name ? Math.min(140, Math.ceil(textWidth(group.name))) : 0;
   const icon = group.sessionId ? 16 : 0;
-  const count = group.collapsed ? 18 : 0;
+  const count = group.collapsed ? (group.sessionId ? 30 : 18) : 0;
   const parts = [icon, name, count].filter(Boolean);
   const content = parts.reduce((a, b) => a + b, 0) + Math.max(0, parts.length - 1) * 5;
   return Math.max(24, Math.ceil(content + (parts.length ? 18 : 6)));
@@ -99,9 +106,8 @@ export default function TabStrip() {
 
   const items = useMemo(() => buildItems(tabs, groups), [tabs, groups]);
   const liveVisibleCount = tabs.filter((t) => !t.hidden && !closingIds.has(t.id)).length;
-  const shownGroups = items.filter((i): i is Extract<StripItem, { kind: "group" }> => i.kind === "group").map((i) => i.group);
   // Everything in the strip that isn't a tab: chips and the gaps they add.
-  const chromeWidth = shownGroups.reduce((sum, g) => sum + chipWidth(g) + TAB_GAP, 0);
+  const chromeWidth = items.reduce((sum, i) => (i.kind === "group" ? sum + chipWidth(i.group) + TAB_GAP + (foldedCount(i.group, i.tabs) ? STACK_W + TAB_GAP : 0) : sum), 0);
 
   useEffect(() => {
     const calculateTabWidth = () => {
@@ -469,12 +475,13 @@ export default function TabStrip() {
         return (
           <div
             key={`${group.id}:${item.tabs[0].id}`}
-            className={["tab-group", group.collapsed && "collapsed", isDragging && "dragging", open && "drop-open"].filter(Boolean).join(" ")}
+            className={["tab-group", group.sessionId && "agent", group.collapsed && "collapsed", isDragging && "dragging", open && "drop-open"].filter(Boolean).join(" ")}
             data-group-id={group.id}
             style={{ ["--gc" as string]: groupColorHex(group.color), ["--line-left" as string]: `${chip + TAB_GAP}px` }}
           >
             <GroupChip group={group} count={item.tabs.length} width={chip} bump={flashGroups.has(group.id)} onMouseDown={(e) => handleChipMouseDown(e, group)} />
             {item.tabs.map(renderTab)}
+            {foldedCount(group, item.tabs) > 0 && <FoldedStack count={foldedCount(group, item.tabs)} />}
             {open && <DropList members={item.tabs} index={dropList.index} color={groupColorHex(group.color)} left={chip + TAB_GAP} />}
           </div>
         );
@@ -510,6 +517,17 @@ function DropList({ members, index, color, left }: { members: Tab[]; index: numb
         <div className="tab-drop-line" style={{ top: LIST_PAD + index * LIST_ROW_H }} />
       </div>
     </OverlayPortal>
+  );
+}
+
+/** Cards peeking out behind an agent group's visible tab: more tabs are folded away. */
+function FoldedStack({ count }: { count: number }) {
+  return (
+    <div className="tab-group-stack" title={`${count} more ${count === 1 ? "tab" : "tabs"} in this group · click the group to show`} style={{ width: STACK_W }}>
+      <span style={{ ["--i" as string]: 0 }} />
+      {count > 1 && <span style={{ ["--i" as string]: 1 }} />}
+      {count > 2 && <span style={{ ["--i" as string]: 2 }} />}
+    </div>
   );
 }
 
@@ -565,7 +583,7 @@ function GroupChip({ group, count, width, bump, onMouseDown }: { group: TabGroup
   return (
     <button
       type="button"
-      className={`tab-group-chip${running ? " running" : ""}${bump ? " bump" : ""}`}
+      className={`tab-group-chip${group.sessionId ? " agent" : ""}${running ? " running" : ""}${bump ? " bump" : ""}`}
       data-group-id={group.id}
       style={{ width }}
       title={`${group.name || "Unnamed group"} · ${count} ${count === 1 ? "tab" : "tabs"}${group.collapsed ? " (click to expand)" : " (click to collapse)"}${group.sessionId ? " · agent task" : ""}`}
@@ -576,7 +594,9 @@ function GroupChip({ group, count, width, bump, onMouseDown }: { group: TabGroup
     >
       {group.sessionId && <span className="material-symbols-outlined tab-group-icon">smart_toy</span>}
       {group.name && <span className="tab-group-name">{group.name}</span>}
-      {group.collapsed && <span className="tab-group-count">{count}</span>}
+      {group.collapsed && (group.sessionId
+        ? <span className="tab-group-count more">{count}<span className="material-symbols-outlined">unfold_more</span></span>
+        : <span className="tab-group-count">{count}</span>)}
     </button>
   );
 }

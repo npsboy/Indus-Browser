@@ -378,6 +378,46 @@
   transform: scale(0.96);
 }
 
+/* An agent's group is square-cornered. */
+.tab-group-chip.agent {
+  border-radius: 4px;
+}
+
+.tab-group-count.more {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 1px;
+  border-radius: 3px;
+}
+
+.tab-group-count.more .material-symbols-outlined {
+  font-size: 14px;
+  line-height: 16px;
+}
+
+/* Cards stacked behind an agent group's one visible tab: the rest of its tabs, folded away. */
+.tab-group-stack {
+  position: relative;
+  align-self: stretch;
+  flex-shrink: 0;
+  margin-left: -4px;
+  cursor: default;
+}
+
+.tab-group-stack span {
+  position: absolute;
+  top: calc(5px + var(--i) * 2px);
+  bottom: calc(1px + var(--i) * 2px);
+  left: calc(var(--i) * 3px);
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--gc) calc(80% - var(--i) * 20%), var(--bg-popup));
+  border: 1px solid color-mix(in srgb, var(--gc) 60%, transparent);
+  border-left: none;
+  box-sizing: border-box;
+}
+
 .tab-group-name {
   min-width: 0;
   overflow: hidden;
