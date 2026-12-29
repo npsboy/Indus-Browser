@@ -1,1 +1,0 @@
-Decide whether the actions show abnormal repetition. If so, return a refined prompt for the current macro task only. If the notepad is wrong, stale or missing something that keeps the agent stuck, fix it with notes_edits.

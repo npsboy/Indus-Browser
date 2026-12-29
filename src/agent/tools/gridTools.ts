@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createToolRegistry, defineTool, type ToolDefinition } from "./registry";
 import { optText, text, toNumberIfFinite } from "./fields";
 import {
-    explanationField, finalAnswerTool, keypressTool, navigateTool, noteField, readNotesTool, readPageTool,
+    explanationField, finalAnswerTool, keypressTool, navigateTool, noteField, planTool, readPageTool,
     requestTakeoverTool, riskField, riskOf, typeTool, waitTool, warnTool, writeNotesTool,
 } from "./common";
 import { clampClickCount } from "./labelTools";
@@ -115,11 +115,11 @@ export const GRID_MODE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     requestTakeoverTool(),
     warnTool("detect if the very next step is a sensitive action like login, payments, posting in public and so on and warn the user. Only warn at the last moment possible and only if you absolutely cannot proceed even a step further."),
     writeNotesTool({
-        description: "Save something to your notepad (short-term memory). You forget what was on a page once you leave it, so note anything you will need later: information you found, options you are comparing (price, rating) and your current best pick, constraints like minimum quantities, and which steps are done. Your notes are shown back to you in every later step.",
+        description: "Save a fact to your notepad (your scratchpad). Older page snapshots are dropped from the conversation, so you forget a page's content once you leave it: note anything from it you'll need later, e.g. information found, options you're comparing (price, rating) and your current best pick, constraints like minimum quantities. Your notes are shown back to you in every later step and are kept when a long conversation is summarised. Track the steps of a task with `plan`, not here.",
         text: "The text to save. With mode \"edit\": the new text that takes the place of `find` (an empty string deletes it).",
-        mode: "\"append\" adds to the end of your notes (default). \"edit\" overwrites one part: the exact text given in `find` is replaced by `text` — use it to update a fact, tick off a plan step or delete an outdated line without rewriting everything. To tick off a task or mark it completed, always edit its existing line (\"[ ] 2. …\" → \"[x] 2. …\") instead of appending a new note. \"replace\" overwrites all of your notes, e.g. to tidy up.",
+        mode: "\"append\" adds to the end of your notes (default). \"edit\" overwrites one part: the exact text given in `find` is replaced by `text` — use it to update a fact or delete an outdated line without rewriting everything. \"replace\" overwrites all of your notes, e.g. to tidy up.",
     }),
-    readNotesTool(),
+    planTool(),
     readPageTool({
         description: "Extract the full text of the current page and read it, including the parts that are off-screen. Useful when the task needs you to read through a long page — an article, documentation, a long list or a thread — instead of scrolling it screen by screen. The text is shown to you in the next step only, so note anything you need. By default you get only the main content (menus, sidebars and footer left out) and up to the first 5000 words; that is enough for nearly every page, so leave max_words out unless you were told the page was cut short and you really need the rest.",
         maxWords: "Optional. How many words of the page to return. Leave it out to use the default (up to 5000 words), which is the preferred choice. Only set it when an earlier read_page said the page was cut short and you need more of it.",

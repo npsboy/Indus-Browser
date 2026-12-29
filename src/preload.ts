@@ -146,11 +146,11 @@ function onAgentCloseActiveTab(callback: () => void) {
   return () => ipcRenderer.removeListener("agent:close-active-tab", callback);
 }
 
-// Each sidebar conversation (`sessionId`) has its own agent; several can run at once.
-// `history` is the conversation before `text`; `notes` is its agent notepad. Both carry
-// over so follow-ups are read in context. Agent events below arrive tagged with the
-// sessionId they belong to.
-function runAgentInstruction(request: { sessionId: string; text: string; history?: { role: 'user' | 'agent' | 'reply' | 'warning' | 'supervisor'; text: string }[]; notes?: string }): Promise<void> {
+// Each sidebar conversation (`sessionId`) has its own agent and transcript; several can run at
+// once. Follow-ups in a conversation continue its transcript in main. `chatContext` carries chat
+// turns the agent wasn't part of (since its last run). Agent events below arrive tagged with
+// the sessionId they belong to.
+function runAgentInstruction(request: { sessionId: string; text: string; chatContext?: { role: 'user' | 'assistant'; content: string }[] }): Promise<void> {
   return ipcRenderer.invoke('agent:run-instruction', request);
 }
 
@@ -172,6 +172,7 @@ function pauseAgent(sessionId: string) {
   ipcRenderer.send('agent:pause', sessionId);
 }
 
+// Unpauses a paused run, or continues a run that ended resumable (see onAgentResumable).
 function resumeAgent(sessionId: string) {
   ipcRenderer.send('agent:resume', sessionId);
 }
@@ -196,9 +197,16 @@ function onAgentTip(callback: (_event: any, sessionId: string, tip: { id: string
   return () => ipcRenderer.removeListener('agent:tip', callback);
 }
 
-function onAgentSupervisor(callback: (_event: any, sessionId: string, info: { count: number; limit: number; task: string; refinedPrompt: string | null }) => void) {
-  ipcRenderer.on('agent:supervisor', callback);
-  return () => ipcRenderer.removeListener('agent:supervisor', callback);
+// The agent's checklist (plan tool), whole, each time it changes and when a run starts.
+function onAgentPlan(callback: (_event: any, sessionId: string, items: { text: string; done: boolean }[]) => void) {
+  ipcRenderer.on('agent:plan', callback);
+  return () => ipcRenderer.removeListener('agent:plan', callback);
+}
+
+// true when a run ended with its transcript kept (error, step budget, stuck): resumeAgent continues it.
+function onAgentResumable(callback: (_event: any, sessionId: string, resumable: boolean) => void) {
+  ipcRenderer.on('agent:resumable', callback);
+  return () => ipcRenderer.removeListener('agent:resumable', callback);
 }
 
 // The step delay the planner set for the run (null if none), and each wait as it starts.
@@ -398,7 +406,8 @@ contextBridge.exposeInMainWorld('api', {
     resumeAgent,
     onAgentDone,
     onAgentWarn,
-    onAgentSupervisor,
+    onAgentPlan,
+    onAgentResumable,
     onAgentStepDelay,
     onAgentStepWait,
     onAgentMode,

@@ -98,7 +98,7 @@ declare global {
       showItemInFolder: (filePath: string) => void;
       onAgentReloadActiveTab: (callback: () => void) => (() => void);
       onAgentCloseActiveTab: (callback: () => void) => (() => void);
-      runAgentInstruction: (request: { sessionId: string; text: string; history?: { role: 'user' | 'agent' | 'reply' | 'warning' | 'supervisor'; text: string }[]; notes?: string }) => Promise<void>;
+      runAgentInstruction: (request: { sessionId: string; text: string; chatContext?: { role: 'user' | 'assistant'; content: string }[] }) => Promise<void>;
       onAgentCursorFlash: (callback: (_event: any, sessionId: string, pos: { x: number; y: number }) => void) => (() => void);
       onAgentAction: (callback: (_event: any, sessionId: string, description: string) => void) => (() => void);
       stopAgent: (sessionId: string) => void;
@@ -106,7 +106,8 @@ declare global {
       resumeAgent: (sessionId: string) => void;
       onAgentDone: (callback: (_event: any, sessionId: string, answer: string) => void) => (() => void);
       onAgentWarn: (callback: (_event: any, sessionId: string, message: string) => void) => (() => void);
-      onAgentSupervisor: (callback: (_event: any, sessionId: string, info: { count: number; limit: number; task: string; refinedPrompt: string | null }) => void) => (() => void);
+      onAgentPlan: (callback: (_event: any, sessionId: string, items: { text: string; done: boolean }[]) => void) => (() => void);
+      onAgentResumable: (callback: (_event: any, sessionId: string, resumable: boolean) => void) => (() => void);
       onAgentStepDelay: (callback: (_event: any, sessionId: string, delay: { ms: number; reason?: string; isDefault?: boolean } | null) => void) => (() => void);
       onAgentStepWait: (callback: (_event: any, sessionId: string, wait: { ms: number }) => void) => (() => void);
       onAgentMode: (callback: (_event: any, sessionId: string, mode: 'dom' | 'visual' | 'screenshot') => void) => (() => void);

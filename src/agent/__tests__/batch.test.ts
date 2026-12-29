@@ -22,7 +22,7 @@ async function batch(calls: FakeCall[]) {
 }
 
 test("classifies tools: free, wait, end and page calls", () => {
-    for (const tool of ["write_notes", "read_notes", "view"]) assert.equal(classifyCall(tool), "free", tool);
+    for (const tool of ["write_notes", "plan", "view"]) assert.equal(classifyCall(tool), "free", tool);
     for (const tool of ["wait", "read_page"]) assert.equal(classifyCall(tool), "wait", tool);
     for (const tool of ["final_answer", "warn"]) assert.equal(classifyCall(tool), "end", tool);
     for (const tool of ["click", "fill", "type", "navigate", "scroll", "keypress", "select_option", "request_takeover", "no_such_tool"]) {

@@ -7,14 +7,22 @@
 const BACKEND_ORIGIN = "https://indus-backend.tushar-vijayanagar.workers.dev";
 const BACKEND_URL = `${BACKEND_ORIGIN}/llm`;
 
-/** Roles the backend has a model for. `agent_strong` and `verifier` need the current Worker (see workerCapabilities). */
-export type AgentRole = "planner" | "supervisor" | "agent" | "agent_strong" | "verifier" | "conversant" | "titler" | "decider";
+/** Roles the backend has a model for (PLAN.md 2.9). `agent_strong` and `verifier` need the current Worker (see workerCapabilities). */
+export type AgentRole = "agent" | "agent_strong" | "verifier" | "conversant" | "titler" | "decider";
 
 export type LlmMessage = {
-    role: "system" | "user" | "assistant";
+    role: "system" | "user" | "assistant" | "tool";
     content: unknown;
     /** Adds a prompt-cache breakpoint: everything up to and including this message is cached. */
     cache?: boolean;
+    /** user: an image (data URL) sent with the message. */
+    image?: string;
+    /** assistant: the tool calls of the reply, with their ids. */
+    toolCalls?: ToolCall[];
+    /** assistant: the provider's reasoning, passed back unchanged (PLAN.md 2.1). */
+    reasoningDetails?: unknown[];
+    /** tool: the id of the call this is the result of. */
+    toolCallId?: string;
 };
 
 /** One tool call of a reply. `id` is the provider's call id (generated when a provider leaves it out), for matching results to calls. */
@@ -59,7 +67,7 @@ function reportUsage(agentRole: AgentRole, response: Response) {
 type WorkerCapabilities = { cacheHints: boolean; roles: string[] | null };
 let capabilities: Promise<WorkerCapabilities> | null = null;
 /** Old Worker: closest old role for each new one. */
-const LEGACY_ROLE: Partial<Record<AgentRole, AgentRole>> = { agent_strong: "supervisor", verifier: "supervisor" };
+const LEGACY_ROLE: Partial<Record<AgentRole, string>> = { agent_strong: "supervisor", verifier: "supervisor" };
 
 export function workerCapabilities(fetchImpl: typeof fetch = fetch): Promise<WorkerCapabilities> {
     if (!capabilities) {
@@ -218,26 +226,55 @@ export async function postLlm(agentRole: AgentRole, payload: Record<string, unkn
     }
 }
 
+/** One message as OpenRouter's chat completions API takes it. */
+export type ApiMessage =
+    | { role: "system" | "user"; content: Record<string, unknown>[] }
+    | { role: "assistant"; content: string | null; tool_calls?: ApiToolCall[]; reasoning_details?: unknown[] }
+    | { role: "tool"; tool_call_id: string; content: string };
+type ApiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+
+const textOf = (content: unknown): string => typeof content === "string" ? content : content === undefined || content === null ? "" : JSON.stringify(content);
+
 /**
- * Converts messages to OpenRouter content-part messages, with prompt caching.
- * A message with `cache: true` gets a neutral `cache_breakpoint` hint (the Worker translates it), so
- * everything up to and including it (tools + that prompt) is cached and reused across
- * steps. Consecutive system messages are merged into one multi-part system message so
- * a static, cached prompt can be followed by per-step system text without busting the cache.
- * An image, if given, is sent as a final user message.
+ * Converts messages to OpenRouter messages. Each message stays its own message: nothing is
+ * ever merged into the system message, so a static system prompt stays byte-identical and the
+ * provider's prompt cache keeps reusing it (OpenAI renders the tool definitions after all
+ * system content, so any per-step system text would break the cached instructions + tools prefix).
+ * - system / user: text content parts. `cache: true` adds the neutral `cache_breakpoint` hint
+ *   ("everything up to here is a stable prefix"); the Worker turns it into a cache marker only
+ *   for models that need one (PLAN.md 2.9). A user message's `image` is sent as an extra part.
+ * - assistant: its text plus native `tool_calls` (with ids) and the provider's `reasoning_details`,
+ *   passed back as they came (PLAN.md 2.1).
+ * - tool: the result of one tool call, matched by `tool_call_id`.
+ * `imageUrl`, if given, is sent as a final user message.
  */
-export function buildMessages(messages: LlmMessage[], imageUrl?: string) {
-    const out: { role: string; content: Record<string, unknown>[] }[] = [];
+export function buildMessages(messages: LlmMessage[], imageUrl?: string): ApiMessage[] {
+    const out: ApiMessage[] = [];
     for (const m of messages) {
-        const part: Record<string, unknown> = { type: "text", text: typeof m.content === "string" ? m.content : JSON.stringify(m.content) };
-        // Neutral hint; the Worker turns it into a cache marker only for models that need one (PLAN.md 2.9).
-        if (m.cache) part.cache_breakpoint = true;
-        const prev = out[out.length - 1];
-        if (m.role === "system" && prev?.role === "system") {
-            prev.content.push(part);
-        } else {
-            out.push({ role: m.role, content: [part] });
+        if (m.role === "assistant" && (m.toolCalls?.length || m.reasoningDetails?.length)) {
+            const text = textOf(m.content);
+            out.push({
+                role: "assistant",
+                content: text || null,
+                ...(m.toolCalls?.length ? { tool_calls: m.toolCalls.map(c => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments || "{}" } })) } : {}),
+                ...(m.reasoningDetails?.length ? { reasoning_details: m.reasoningDetails } : {}),
+            });
+            continue;
         }
+        if (m.role === "tool") {
+            out.push({ role: "tool", tool_call_id: m.toolCallId ?? "", content: textOf(m.content) });
+            continue;
+        }
+        if (m.role === "assistant") {
+            out.push({ role: "assistant", content: textOf(m.content) });
+            continue;
+        }
+        const part: Record<string, unknown> = { type: "text", text: textOf(m.content) };
+        const content: Record<string, unknown>[] = [part];
+        if (m.image) content.push({ type: "image_url", image_url: { url: m.image } });
+        // The hint goes on the message's last part, so the whole message is inside the cached prefix.
+        if (m.cache) content[content.length - 1].cache_breakpoint = true;
+        out.push({ role: m.role, content });
     }
     if (imageUrl) {
         out.push({ role: "user", content: [{ type: "image_url", image_url: { url: imageUrl } }] });
@@ -246,11 +283,12 @@ export function buildMessages(messages: LlmMessage[], imageUrl?: string) {
 }
 
 /**
- * The assistant message of a chat completion response: its text and ALL its tool calls, in
- * order (PLAN.md 2.5: several calls per turn). `tool` is the first call, for callers that
- * only want one. Entries without a function name are dropped; missing ids get `call_<n>`.
+ * The assistant message of a chat completion response: its text, ALL its tool calls in order
+ * (PLAN.md 2.5: several calls per turn) and the provider's `reasoning_details`, to be passed
+ * back with the message on the next request (PLAN.md 2.1). `tool` is the first call, for
+ * callers that only want one. Entries without a function name are dropped; missing ids get `call_<n>`.
  */
-export function readCompletion(data: any): { reply: string; toolCalls: ToolCall[]; tool: ToolCall | null } {
+export function readCompletion(data: any): { reply: string; toolCalls: ToolCall[]; tool: ToolCall | null; reasoningDetails?: unknown[] } {
     const message = data?.choices?.[0]?.message;
     const raw: unknown[] = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
     const toolCalls: ToolCall[] = [];
@@ -264,31 +302,13 @@ export function readCompletion(data: any): { reply: string; toolCalls: ToolCall[
             arguments: typeof args === "string" ? args : args === undefined || args === null ? "" : JSON.stringify(args),
         });
     });
+    const reasoning = Array.isArray(message?.reasoning_details) && message.reasoning_details.length > 0 ? message.reasoning_details as unknown[] : undefined;
     return {
         reply: typeof message?.content === "string" ? message.content : "",
         toolCalls,
         tool: toolCalls[0] ?? null,
+        ...(reasoning ? { reasoningDetails: reasoning } : {}),
     };
-}
-
-/** Request body for a reply in JSON mode (planner, supervisor and the checks). */
-export function jsonModePayload(messages: LlmMessage[], imageUrl?: string) {
-    return { messages: buildMessages(messages, imageUrl), response_format: { type: "json_object" } };
-}
-
-/**
- * Parses a JSON-mode reply. Some models still wrap it in a ```json fence or add text around
- * it, so fall back to the outermost {...} when the reply isn't plain JSON. Throws if none parses.
- */
-export function parseJsonReply(reply: string): any {
-    try {
-        return JSON.parse(reply);
-    } catch (error) {
-        const start = reply.indexOf("{");
-        const end = reply.lastIndexOf("}");
-        if (start === -1 || end <= start) throw error;
-        return JSON.parse(reply.slice(start, end + 1));
-    }
 }
 
 /** Asks the decision model (Jev): state + typed questions in, typed answers out. */

@@ -1015,20 +1015,23 @@ function App() {
   }, [showMouseCoords]);
   // A 'mode' message marks where the conversation switched between chat and the agent; its text is the side it switched to.
   // A 'view' message marks how the agent sees the page from there on: 'dom', 'visual', or a one-off 'screenshot'.
-  type ChatMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'supervisor' | 'mode' | 'view'; text: string };
-  type AgentHistoryMessage = ChatMessage & { role: Exclude<ChatMessage['role'], 'mode' | 'view'> };
+  type ChatMessage = { role: 'user' | 'agent' | 'reply' | 'warning' | 'mode' | 'view'; text: string };
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  // The agent's notepad (its short-term memory), mirrored live from main. It belongs to
-  // the sidebar conversation: saved with it, and sent into every agent run in it.
+  // The agent's notepad, mirrored live from main, where it lives in the conversation's
+  // transcript (agent/transcript.ts). Saved with the sidebar conversation for display.
   const [agentNotes, setAgentNotes] = useState('');
+  // Each conversation's agent checklist (plan tool), mirrored from main's `agent:plan`.
+  const [agentChecklists, setAgentChecklists] = useState<Record<string, { text: string; done: boolean }[]>>({});
+  const [isChecklistOpen, setIsChecklistOpen] = useState(true);
+  // Conversations whose last agent run ended resumable (error, step budget, stuck): they show a Resume button.
+  const [resumableSessions, setResumableSessions] = useState<Record<string, true>>({});
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
   const [expandedNotes, setExpandedNotes] = useState<Set<number>>(new Set());
   // Task tips the agent has been sent in this conversation (automatic or asked for), newest last.
   const [receivedTips, setReceivedTips] = useState<{ id: string; auto: boolean; description: string; text: string }[]>([]);
   const [isTipsOpen, setIsTipsOpen] = useState(false);
   const [expandedTips, setExpandedTips] = useState<Set<string>>(new Set());
-  // Message indexes of supervisor/warning notices whose open state was flipped from its default
-  // (supervisor starts collapsed, warning starts expanded).
+  // Message indexes of warning notices whose open state was flipped from its default (expanded).
   const [toggledNotices, setToggledNotices] = useState<Set<number>>(new Set());
   const toggleNotice = (index: number) => setToggledNotices(prev => {
     const next = new Set(prev);
@@ -1201,6 +1204,7 @@ function App() {
   // The notepad and tips belong to the agent, so they show only while the conversation is on the agent's side.
   const showAgentPanels = !showSessionHistory
     && (assistantMode === 'agent' || (assistantMode === 'auto' && lastRoute(chatMessages) === 'agent'));
+  const currentChecklist = agentChecklists[currentSessionId] ?? [];
 
   function setAgentRunState(sessionId: string, state: { paused: boolean } | null) {
     const next = { ...runningAgentsRef.current };
@@ -1558,9 +1562,11 @@ function App() {
   function startAgentRun(taskText: string, chatTabHistory?: { role: 'user' | 'assistant'; content: string }[]) {
     // The agent drives the regular window; main ignores requests from incognito ones.
     if (IS_INCOGNITO) return;
-    const history: ChatMessage[] = chatTabHistory
-      ? chatTabHistory.map(m => ({ role: m.role === 'user' ? 'user' : 'reply', text: m.content }))
-      : chatMessages;
+    // The chat that led here, which the agent hasn't seen: the Chat tab's conversation, or this one's chat turns.
+    const chatContext = [...(chatTabHistory ?? chatTurnsSinceAgent(chatMessages))];
+    // A handoff often repeats the last chat message as the task; the task itself is sent anyway.
+    const lastTurn = chatContext[chatContext.length - 1];
+    if (lastTurn?.role === 'user' && lastTurn.content.trim() === taskText.trim()) chatContext.pop();
     // A task from the Chat tab isn't in this conversation yet, so show it before the switch.
     const handoff: ChatMessage[] = [...(chatTabHistory ? [{ role: 'user' as const, text: taskText }] : []), { role: 'mode', text: 'agent' }];
 
@@ -1572,21 +1578,55 @@ function App() {
       setAssistantMode('agent');
     }
     setChatMessages(prev => [...prev, ...handoff]);
-    // The whole conversation (including the chat that led here) and its notepad go along.
-    launchAgent(taskText, history);
+    launchAgent(taskText, chatContext);
   }
 
   /**
    * Starts the open conversation's agent on `text`. It works in its own tab (a chat or
    * history page can't be used, so it gets a new tab then), and keeps running if you
-   * switch conversations or tabs.
+   * switch conversations or tabs. Main keeps the conversation's transcript, so earlier
+   * agent turns aren't sent along; `chatContext` is chat the agent hasn't seen.
    */
-  function launchAgent(text: string, history: ChatMessage[]) {
+  function launchAgent(text: string, chatContext: { role: 'user' | 'assistant'; content: string }[] = []) {
     const sessionId = currentSessionIdRef.current;
     claimAgentTab(sessionId);
     setAgentRunState(sessionId, { paused: false });
-    const agentHistory = history.filter((m): m is AgentHistoryMessage => m.role !== 'mode' && m.role !== 'view');
-    window.api?.runAgentInstruction({ sessionId, text, history: agentHistory, notes: agentNotes });
+    setSessionResumable(sessionId, false);
+    window.api?.runAgentInstruction({ sessionId, text, ...(chatContext.length > 0 ? { chatContext } : {}) });
+  }
+
+  /**
+   * The chat turns at the end of `messages` that the agent wasn't part of: those after the
+   * conversation last switched to chat (or since it started, in a conversation that began as chat).
+   * Empty when the agent was the last to act.
+   */
+  function chatTurnsSinceAgent(messages: ChatMessage[]): { role: 'user' | 'assistant'; content: string }[] {
+    if (lastRoute(messages) !== 'chat') return [];
+    const turns: { role: 'user' | 'assistant'; content: string }[] = [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === 'mode' || m.role === 'agent' || m.role === 'warning') break;
+      if (m.role === 'user') turns.unshift({ role: 'user', content: m.text });
+      else if (m.role === 'reply') turns.unshift({ role: 'assistant', content: m.text });
+    }
+    return turns;
+  }
+
+  function setSessionResumable(sessionId: string, resumable: boolean) {
+    setResumableSessions(prev => {
+      if (!!prev[sessionId] === resumable) return prev;
+      const { [sessionId]: _old, ...rest } = prev;
+      return resumable ? { ...rest, [sessionId]: true } : rest;
+    });
+  }
+
+  /** Continues the open conversation's last run where it stopped (same transcript; PLAN.md 2.7). */
+  function handleAgentResumeRun() {
+    const sessionId = currentSessionIdRef.current;
+    claimAgentTab(sessionId);
+    setAgentRunState(sessionId, { paused: false });
+    setSessionResumable(sessionId, false);
+    window.api?.resumeAgent(sessionId);
   }
 
   /** Whether the conversation's last answer came from the agent or from chat; null if nothing has answered yet. */
@@ -1641,9 +1681,9 @@ function App() {
     // In Auto, a message sent while this conversation's agent is running is a follow-up for it.
     if (assistantMode === 'agent' || (assistantMode === 'auto' && isAgentRunning)) {
       setChatMessages(prev => [...prev, { role: 'user', text }, ...routeSwitchNotice('agent', chatMessages)]);
-      // Send the conversation so far and its notepad, so a follow-up like "I meant
+      // Main appends it to the conversation's transcript, so a follow-up like "I meant
       // wired earphones" is read against the earlier request rather than on its own.
-      launchAgent(text, chatMessages);
+      launchAgent(text, chatTurnsSinceAgent(chatMessages));
       return;
     }
 
@@ -1666,7 +1706,7 @@ function App() {
       if (notice.length) setChatMessages(prev => [...prev, ...notice]);
       if (isTask) {
         setIsChatLoading(false);
-        launchAgent(text, chatMessages);
+        launchAgent(text, chatTurnsSinceAgent(chatMessages));
         return;
       }
       // Agent runs add to this conversation too, so chat replies are built from all of it
@@ -1771,13 +1811,16 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const cleanup = window.api?.onAgentSupervisor((_event: any, sessionId: string, info: { count: number; limit: number; task: string; refinedPrompt: string | null }) => {
-      const text = info.refinedPrompt
-        ? `Noticed repeated actions (${info.count}/${info.limit}) — adjusting approach: "${info.refinedPrompt}"`
-        : `Noticed repeated actions (${info.count}/${info.limit}) on: "${info.task}"`;
-      updateSessionMessages(sessionId, prev => [...prev, { role: 'supervisor', text }]);
+    const cleanupPlan = window.api?.onAgentPlan((_event: any, sessionId: string, items: { text: string; done: boolean }[]) => {
+      setAgentChecklists(prev => ({ ...prev, [sessionId]: Array.isArray(items) ? items : [] }));
     });
-    return () => cleanup?.();
+    const cleanupResumable = window.api?.onAgentResumable((_event: any, sessionId: string, resumable: boolean) => {
+      setSessionResumable(sessionId, resumable === true);
+    });
+    return () => {
+      cleanupPlan?.();
+      cleanupResumable?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -3649,6 +3692,38 @@ function App() {
                 )}
               </div>
             )}
+            {showAgentPanels && currentChecklist.length > 0 && (
+              <div className="agent-notepad agent-checklist">
+                <button
+                  type="button"
+                  className="agent-notepad-toggle"
+                  onClick={() => setIsChecklistOpen(open => !open)}
+                  aria-expanded={isChecklistOpen}
+                >
+                  <span className="material-symbols-outlined agent-notepad-icon">checklist</span>
+                  <span className="agent-notepad-title">Checklist</span>
+                  <span className="agent-notepad-count">{currentChecklist.filter(item => item.done).length}/{currentChecklist.length}</span>
+                  <span className="agent-notepad-preview">
+                    {!isChecklistOpen ? (currentChecklist.find(item => !item.done)?.text ?? 'All done') : ''}
+                  </span>
+                  <span className={`agent-group-chevron${isChecklistOpen ? ' agent-group-chevron-expanded' : ''}`}>
+                    <svg width="10" height="6" viewBox="0 0 10 6" fill="none">
+                      <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </span>
+                </button>
+                {isChecklistOpen && (
+                  <ul className="agent-checklist-list">
+                    {currentChecklist.map((item, i) => (
+                      <li key={i} className={`agent-checklist-item${item.done ? ' agent-checklist-item-done' : ''}`}>
+                        <span className="material-symbols-outlined">{item.done ? 'check_box' : 'check_box_outline_blank'}</span>
+                        <span>{item.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {showAgentPanels && agentNotes.trim() && (() => {
               const notes = agentNotes
                 .split('\n')
@@ -3809,29 +3884,8 @@ function App() {
                           </div>
                         );
                       }
-                      if (msg.role === 'supervisor') {
-                        return (
-                          <div key={i} className="chat-message chat-message-supervisor">
-                            <div className={`chat-notice chat-notice-supervisor${toggledNotices.has(i) ? '' : ' chat-notice-collapsed'}`}>
-                              <button
-                                type="button"
-                                className="chat-notice-label"
-                                onClick={() => toggleNotice(i)}
-                                aria-expanded={toggledNotices.has(i)}
-                              >
-                                <span className="material-symbols-outlined">visibility</span>
-                                Supervisor interruption
-                                <span className={`agent-group-chevron${toggledNotices.has(i) ? ' agent-group-chevron-expanded' : ''}`}>
-                                  <svg width="10" height="6" viewBox="0 0 10 6" fill="none">
-                                    <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                                  </svg>
-                                </span>
-                              </button>
-                              {toggledNotices.has(i) && <span className="chat-notice-text">{msg.text}</span>}
-                            </div>
-                          </div>
-                        );
-                      }
+                      // Saved conversations from before the supervisor was removed may still hold its notices.
+                      if ((msg.role as string) === 'supervisor') return null;
                       return (
                         <div key={i} className="chat-message chat-message-warning">
                           <div className={`chat-notice chat-notice-warning${!toggledNotices.has(i) ? '' : ' chat-notice-collapsed'}`}>
@@ -3958,6 +4012,19 @@ function App() {
             )}
 
             <div className="assistant-input-container">
+              {!isAgentRunning && resumableSessions[currentSessionId] && (
+                <div className="agent-control-row">
+                  <button
+                    type="button"
+                    className="agent-resume-button"
+                    onClick={handleAgentResumeRun}
+                    title="Continue the last run where it stopped"
+                  >
+                    <img src={playIcon} alt="" />
+                    Resume
+                  </button>
+                </div>
+              )}
               {isAgentRunning && (
                 <div className="agent-control-row">
                   {isAgentWaiting ? (

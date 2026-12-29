@@ -65,3 +65,21 @@ export const choice = <const T extends readonly [string, ...string[]]>(values: T
     z.preprocess(choiceish, z.enum(values)).describe(description);
 export const optChoice = <const T extends readonly [string, ...string[]]>(values: T, description: string) =>
     z.preprocess(choiceish, z.enum(values).optional()).describe(description);
+
+/** A checklist item; "[x] Buy milk" / "Buy milk" strings are read as items too. */
+function itemish(v: unknown): unknown {
+    if (typeof v === "string") {
+        const m = v.trim().match(/^(?:[-*]\s*)?\[([ xX✓-]?)\]\s*(?:\d+[.)]\s*)?(.*)$/);
+        return m ? { text: m[2], done: m[1].toLowerCase() === "x" || m[1] === "✓" } : { text: v };
+    }
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+        const o = v as Record<string, unknown>;
+        return { ...o, text: textish(o.text ?? o.item ?? o.task), done: flagish(o.done ?? o.checked) };
+    }
+    return v;
+}
+
+export const checklistItems = (description: string) => z.array(z.preprocess(itemish, z.object({
+    text: z.string().describe("The step, in a few words."),
+    done: z.boolean().optional().describe("true once the step is finished."),
+}))).describe(description);

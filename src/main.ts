@@ -2,8 +2,8 @@ import { app, BrowserWindow, clipboard, session, shell, webContents } from "elec
 import path from "path";
 import { ipcMain } from "electron";
 import { readFileSync } from "fs";
-import { AgentRunError, AgentTabClosedError, createAgentRuntime, type AgentRunResumeState, type AgentRuntime, type AgentTabInfo, type AgentTabSurface } from "./agent/agent";
-import { buildSessionInstruction, type AgentRunRequest } from "./agent/session";
+import { createAgentRuntime, type AgentRunResult, type AgentRuntime, type AgentTabInfo, type AgentTabSurface } from "./agent/agent";
+import { sanitizeChatContext, type AgentRunRequest } from "./agent/session";
 import { askDecider, buildMessages, LlmEndpointError, postLlm, readCompletion, type AgentRole, type LlmMessage } from "./agent/llm";
 import { getMainWindow, setMainWindow } from "./windows";
 import { applyEmulation, getLocationMask, manageSession, parseLocationMask, resetLocationMask, setLocationMask } from "./locationMask";
@@ -740,8 +740,16 @@ ipcMain.on('agent:pause', (_event, sessionId: string) => {
     agentSlots.get(sessionId)?.runtime.setPaused(true);
 });
 
-ipcMain.on('agent:resume', (_event, sessionId: string) => {
-    agentSlots.get(sessionId)?.runtime.setPaused(false);
+// Resume: unpauses a paused run, or continues a run that ended resumable (an error, the step
+// budget, a stuck loop; announced with `agent:resumable`) on the same transcript (PLAN.md 2.7).
+ipcMain.on('agent:resume', (event, sessionId: string) => {
+    const slot = agentSlots.get(sessionId);
+    if (!slot) return;
+    if (slot.currentRun) {
+        slot.runtime.setPaused(false);
+        return;
+    }
+    if (slot.resumable && !configFor(event.sender)?.incognito) void resumeAgent(sessionId);
 });
 
 ipcMain.handle('chat-request', async (_event, payload) => {
@@ -946,6 +954,8 @@ type AgentSlot = {
     stopRequested: boolean;
     /** Allow/Deny and takeover cards waiting for the user (see makeApprovalBridge). */
     pendingApprovals: Map<string, PendingApproval>;
+    /** The last run ended resumable: `agent:resume` continues its transcript. */
+    resumable: boolean;
 };
 const agentSlots = new Map<string, AgentSlot>();
 
@@ -1045,19 +1055,32 @@ function agentSlotFor(sessionId: string): AgentSlot {
             listTabs: async () => (await callAgentTabs<AgentTabInfo[]>("listTabs", sessionId)) ?? [],
         },
     });
-    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals };
+    const slot: AgentSlot = { runtime, currentRun: null, stopRequested: false, pendingApprovals, resumable: false };
     agentSlots.set(sessionId, slot);
     return slot;
 }
 
 async function runAgent(request: AgentRunRequest) {
     const slot = agentSlotFor(request.sessionId);
+    const chatContext = sanitizeChatContext(request.chatContext);
+    await runInSlot(slot, request.sessionId, () => slot.runtime.run(request.text, chatContext.length > 0 ? { chatContext } : {}));
+}
+
+/** Continues the conversation's transcript after a run that ended resumable (no new message). */
+async function resumeAgent(sessionId: string) {
+    const slot = agentSlots.get(sessionId);
+    if (!slot?.resumable) return;
+    await runInSlot(slot, sessionId, () => slot.runtime.resume());
+}
+
+/** Runs `start` as the slot's run, after any run still in progress (or winding down after Stop). */
+async function runInSlot(slot: AgentSlot, sessionId: string, start: () => Promise<AgentRunResult>) {
     // A message sent right after Stop must not be dropped: wait for this conversation's
     // stopped run (or any run still in progress) to finish, then start this one.
     while (slot.currentRun) {
         await slot.currentRun.catch(() => {});
     }
-    const run = runAgentOnce(slot, request);
+    const run = runAgentOnce(slot, sessionId, start);
     slot.currentRun = run;
     try {
         await run;
@@ -1066,82 +1089,37 @@ async function runAgent(request: AgentRunRequest) {
     }
 }
 
-async function runAgentOnce(slot: AgentSlot, request: AgentRunRequest) {
+/**
+ * One run. There is no whole-run retry: LLM requests retry inside postLlm (PLAN.md 2.7). A run
+ * that ends with an error (or out of budget, or stuck) keeps its transcript and is announced
+ * as resumable (`agent:resumable`), so the sidebar's Resume button continues it.
+ */
+async function runAgentOnce(slot: AgentSlot, sessionId: string, start: () => Promise<AgentRunResult>) {
     const { runtime } = slot;
-    const sessionId = request.sessionId;
     // New run starts fresh; stop/pause are per-run controls.
     slot.stopRequested = false;
     runtime.setStopped(false);
     runtime.setPaused(false);
-
-    // The run sees the whole conversation, not just the latest message.
-    const instructionToRun = buildSessionInstruction(request.text, request.history);
-    const MAX_ATTEMPTS = 3;
-    const RETRY_DELAY_MS = 2500;
     const send = (channel: string, payload: unknown) => getMainWindow()?.webContents.send(channel, sessionId, payload);
-    const sendDone = (answer: string) => {
-        if (!slot.stopRequested) send('agent:done', answer);
+    const setResumable = (value: boolean) => {
+        if (slot.resumable === value) return;
+        slot.resumable = value;
+        send('agent:resumable', value);
     };
-    // The session's notepad carries over from earlier runs in this conversation.
-    let resumeState: AgentRunResumeState | undefined = { notes: request.notes ?? "" };
+    setResumable(false);
 
     try {
-        let lastError: unknown;
-        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-            if (runtime.isStopped()) {
-                console.log("[Agent] Stop requested before attempt; ending run.");
-                sendDone('');
-                return;
-            }
-            try {
-                const finalAnswer = await runtime.run(instructionToRun, resumeState);
-                sendDone(finalAnswer || '');
-                return;
-            } catch (error) {
-                if (runtime.isStopped()) {
-                    console.log("[Agent] Stop requested during run; not retrying.");
-                    sendDone('');
-                    return;
-                }
-                if (error instanceof AgentTabClosedError) {
-                    // Nothing to retry on: the tab the agent was working in is gone.
-                    send('agent:warn', "Stopped: the agent's tab was closed.");
-                    sendDone('');
-                    return;
-                }
-                lastError = error;
-                console.error(`[Agent] run failed (attempt ${attempt}/${MAX_ATTEMPTS})`, error);
-
-                if (error instanceof AgentRunError) {
-                    resumeState = {
-                        plan: error.plan,
-                        startTaskIndex: error.resumeTaskIndex,
-                        notes: error.notes,
-                    };
-                    console.log(`[Agent] Next retry will resume from macro task ${error.resumeTaskIndex + 1}/${error.plan.tasks.length}.`);
-                } else {
-                    resumeState = { notes: resumeState?.notes ?? request.notes ?? "" };
-                }
-
-                if (attempt < MAX_ATTEMPTS) {
-                    if (runtime.isStopped()) {
-                        console.log("[Agent] Stop requested before retry delay; ending run.");
-                        sendDone('');
-                        return;
-                    }
-                    const retryLabel = resumeState?.plan
-                        ? `macro task ${resumeState.startTaskIndex! + 1}/${resumeState.plan.tasks.length}`
-                        : 'same instruction';
-                    console.log(`[Agent] Retrying ${retryLabel} in ${RETRY_DELAY_MS}ms...`);
-                    await new Promise<void>(resolve => setTimeout(resolve, RETRY_DELAY_MS));
-                }
-            }
+        const result = await start();
+        if (result.status === "failed") {
+            send('agent:warn', `The agent stopped because of an error: ${result.error ?? "unknown error"}. Press Resume to continue where it left off.`);
         }
-
-        const failureMessage = lastError instanceof Error ? lastError.message : String(lastError ?? 'Unknown agent error');
-        send('agent:warn', `Agent failed after ${MAX_ATTEMPTS} attempts: ${failureMessage}`);
-        sendDone('');
-        throw lastError;
+        if (result.resumable && !slot.stopRequested) setResumable(true);
+        if (!slot.stopRequested) send('agent:done', result.answer || '');
+    } catch (error) {
+        // Not a run failure (those come back as a result): e.g. a run was already in progress.
+        console.error("[Agent] Could not run:", error);
+        send('agent:warn', `The agent could not start: ${error instanceof Error ? error.message : String(error)}`);
+        if (!slot.stopRequested) send('agent:done', '');
     } finally {
         // Nothing is waiting on a card once the run is over.
         clearPendingApprovals(slot);

@@ -14,7 +14,7 @@
  * replans from the new page.
  *
  * Exemptions (they don't use labels, so a stale page doesn't matter to them):
- * - "free" calls (write_notes, read_notes, view) never touch the page: they always run,
+ * - "free" calls (write_notes, plan, view) never touch the page: they always run,
  *   even after a failure or a page change, and never stop the batch themselves.
  * - "wait" calls (wait, read_page) run after a page change (a click that navigates, then
  *   a wait, still waits), but not after a failure.
@@ -27,7 +27,7 @@
 export type CallClass = "page" | "wait" | "free" | "end";
 
 /** Notepad and view: no page access at all. */
-const FREE_TOOLS = new Set(["write_notes", "read_notes", "view"]);
+const FREE_TOOLS = new Set(["write_notes", "plan", "view"]);
 /** Don't use labels, so they still make sense after the page changed. */
 const WAIT_TOOLS = new Set(["wait", "read_page"]);
 const END_TOOLS = new Set(["final_answer", "warn"]);

@@ -37,11 +37,11 @@ function mistake(registry: ToolRegistry, name: string, args: unknown): string {
 
 const LABEL_TOOL_NAMES = [
     "click", "type", "fill", "select_option", "view", "keypress", "navigate",
-    "scroll", "wait", "request_takeover", "warn", "write_notes", "read_notes", "read_page", "final_answer",
+    "scroll", "wait", "request_takeover", "warn", "write_notes", "plan", "read_page", "final_answer",
 ];
 const GRID_TOOL_NAMES = [
     "click", "type", "keypress", "navigate", "scroll", "wait", "request_takeover", "warn",
-    "write_notes", "read_notes", "read_page", "final_answer",
+    "write_notes", "plan", "read_page", "final_answer",
 ];
 
 function walk(node: unknown, visit: (key: string, value: unknown) => void): void {
@@ -70,7 +70,7 @@ for (const [mode, registry, names] of [["label", LABEL_MODE_REGISTRY, LABEL_TOOL
             for (const [key, prop] of Object.entries(parameters.properties)) {
                 const p = prop as { type?: unknown; description?: unknown };
                 assert.equal(typeof p.description, "string", `${name}.${key}: description`);
-                assert.ok(["string", "number", "integer", "boolean"].includes(String(p.type)), `${name}.${key}: type ${String(p.type)}`);
+                assert.ok(["string", "number", "integer", "boolean", "array"].includes(String(p.type)), `${name}.${key}: type ${String(p.type)}`);
             }
             walk(parameters, (key, value) => {
                 assert.notEqual(key, "$schema", `${name}: no $schema`);
@@ -142,7 +142,7 @@ test("no tool call, bad JSON, non-object arguments and unknown tools are mistake
 test("arguments may come as an object, or be left out for tools without required fields", () => {
     const outcome = LABEL_MODE_REGISTRY.parseCall({ name: "click", arguments: { label: "12" } }, "", ctx);
     assert.equal(outcome.status, "ok");
-    assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "read_notes", arguments: "" }, "", ctx).status, "ok");
+    assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "read_page", arguments: "" }, "", ctx).status, "ok");
     assert.equal(LABEL_MODE_REGISTRY.parseCall({ name: "read_page" }, "", ctx).status, "ok");
 });
 
@@ -244,7 +244,10 @@ test("wait, keypress and the meta / end tools", () => {
     assert.deepEqual(label("keypress", { key: "Enter" }), { type: "agent:keypress", key: "Enter" });
     assert.deepEqual(label("write_notes", { text: "found it" }), { type: "agent:write_notes", text: "found it", mode: "append" });
     assert.deepEqual(label("write_notes", { text: "[x] 1.", mode: "EDIT", find: "[ ] 1." }), { type: "agent:write_notes", text: "[x] 1.", mode: "edit", find: "[ ] 1." });
-    assert.deepEqual(label("read_notes", {}), { type: "agent:read_notes" });
+    assert.deepEqual(label("plan", { items: [{ text: "Find it", done: true }, { text: "Buy it" }] }), { type: "agent:plan", items: [{ text: "Find it", done: true }, { text: "Buy it", done: false }] });
+    // Loose forms: "[x] …" strings, "true" strings, numbers as text.
+    assert.deepEqual(label("plan", { items: ["[x] 1. Find it", "Buy it", { text: 3, done: "true" }] }), { type: "agent:plan", items: [{ text: "Find it", done: true }, { text: "Buy it", done: false }, { text: "3", done: true }] });
+    assert.deepEqual(label("plan", { items: [] }), { type: "agent:plan", items: [] });
     assert.deepEqual(label("read_page", {}), { type: "agent:read_page", wholePage: false });
     assert.deepEqual(label("read_page", { max_words: "300", whole_page: "true" }), { type: "agent:read_page", maxWords: 300, wholePage: true });
     assert.deepEqual(label("view", { mode: "text" }), { type: "agent:view", mode: "text" });
@@ -266,7 +269,7 @@ test("each tool's kind decides how the loop runs it", () => {
     assert.deepEqual(kinds, {
         click: "action", type: "action", fill: "action", select_option: "action", keypress: "action",
         navigate: "action", scroll: "action", wait: "action",
-        view: "meta", request_takeover: "meta", write_notes: "meta", read_notes: "meta", read_page: "meta",
+        view: "meta", request_takeover: "meta", write_notes: "meta", plan: "meta", read_page: "meta",
         warn: "end", final_answer: "end",
     });
     const outcome = call(LABEL_MODE_REGISTRY, "write_notes", { text: "x" });
