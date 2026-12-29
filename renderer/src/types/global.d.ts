@@ -30,6 +30,11 @@ declare global {
   };
   type SessionView = SessionSummary & { messages: SessionMessage[]; notes: string; checklist: SessionChecklistItem[] };
   type ChatTurn = { role: 'user' | 'assistant'; content: string };
+  type BrowsingHistoryEntry = { url: string; title: string; visitedAt: number };
+  type HistoryChange =
+    | { type: 'add'; entry: BrowsingHistoryEntry }
+    | { type: 'title'; url: string; title: string }
+    | { type: 'clear' };
 
   type SearchEngine = "google" | "duckduckgo" | "brave" | "bing" | "startpage";
 
@@ -162,6 +167,13 @@ declare global {
         onStream: (callback: (sessionId: string, delta: string | null) => void) => (() => void);
         onChatApproval: (callback: (sessionId: string, request: ActionApprovalRequest) => void) => (() => void);
         onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => (() => void);
+      };
+      history: {
+        list: () => Promise<{ entries: BrowsingHistoryEntry[]; cap: number }>;
+        add: (url: string) => void;
+        setTitle: (url: string, title: string) => void;
+        clear: () => void;
+        onChanged: (callback: (change: HistoryChange) => void) => (() => void);
       };
     };
   }

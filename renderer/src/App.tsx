@@ -28,7 +28,6 @@ const HISTORY_URL = "indus://history";
 const COOKIES_URL = "indus://cookies";
 const SETTINGS_URL = "indus://settings";
 const TAB_STATE_STORAGE_KEY = "indus-browser.tabs.v1";
-const HISTORY_STORAGE_KEY = "indus-browser.history.v1";
 
 // Auto mode asks Jev whether each message is a browser task (run the agent) or chat (reply).
 type AssistantMode = 'agent' | 'chat' | 'auto';
@@ -127,16 +126,6 @@ function tabDisplayTitle(tab: { url: string; title?: string }) {
   if (isCookiesUrl(tab.url)) return "Cookies and site data";
   if (isSettingsUrl(tab.url)) return "Settings";
   return tab.title || tab.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
-}
-
-function loadHistory(): HistoryEntry[] {
-  if (IS_INCOGNITO) return [];
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
 }
 
 function guessFaviconUrl(pageUrl: string): string | null {
@@ -558,12 +547,17 @@ function App() {
     focusTabContent(restored.id);
   }
 
+  // Browsing history lives in main (src/sessionStore.ts HistoryStore); `history` below is this
+  // window's copy for the History page and the address bar, updated by `history:changed`.
   function recordHistoryVisit(url: string) {
     if (IS_INCOGNITO || isInternalUrl(url)) return;
-    setHistory((prev) => {
-      if (prev[0]?.url === url) return prev;
-      return [{ url, title: url, visitedAt: Date.now() }, ...prev].slice(0, 500);
-    });
+    window.api?.history.add(url);
+  }
+
+  /** A page's title, for its history entry (main names the newest entry if it is that page). */
+  function recordHistoryTitle(url: string, title: string) {
+    if (IS_INCOGNITO || !title) return;
+    window.api?.history.setTitle(url, title);
   }
 
   const [tabs, setTabs] = useState<Tab[]>(() => loadPersistedTabs());
@@ -969,12 +963,7 @@ function App() {
             t.id === tab.id ? { ...t, title: e.title || "Untitled" } : t
           )
         );
-        if (e.title) {
-          setHistory((prev) => {
-            if (prev.length === 0 || prev[0].url !== tab.url || prev[0].title === e.title) return prev;
-            return [{ ...prev[0], title: e.title }, ...prev.slice(1)];
-          });
-        }
+        if (e.title) recordHistoryTitle(tab.url, e.title);
       });
 
       on("page-favicon-updated", (e) => {
@@ -1224,7 +1213,26 @@ function App() {
   const findInputRef = useRef<HTMLInputElement>(null);
   type DownloadEntry = { id: string; filename: string; percent: number | null; done: boolean; success?: boolean; path?: string };
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  useEffect(() => {
+    if (IS_INCOGNITO) return;
+    let cap = 3000;
+    let cancelled = false;
+    window.api?.history.list().then(result => {
+      if (cancelled) return;
+      cap = result.cap;
+      setHistory(result.entries);
+    }).catch(() => {});
+    const off = window.api?.history.onChanged(change => {
+      if (change.type === 'add') setHistory(prev => [change.entry, ...prev].slice(0, cap));
+      else if (change.type === 'title') setHistory(prev => prev[0]?.url === change.url ? [{ ...prev[0], title: change.title }, ...prev.slice(1)] : prev);
+      else setHistory([]);
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
   const [showAssistantMenu, setShowAssistantMenu] = useState(false);
   const [platform, setPlatform] = useState<'win32' | 'darwin' | 'linux'>('win32');
   const [tabWidth, setTabWidth] = useState(240);
@@ -2365,15 +2373,6 @@ function App() {
     return () => cleanup?.();
   }, []);
 
-  useEffect(() => {
-    if (IS_INCOGNITO) return;
-    try {
-      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore storage failures and keep the browser usable.
-    }
-  }, [history]);
-
   function closeFindBar() {
     const webview = getActiveWebview();
     webview?.stopFindInPage?.('clearSelection');
@@ -3206,7 +3205,7 @@ function App() {
                 <HistoryPage
                   entries={history}
                   onOpenUrl={(url) => addTab(url, { openerId: tab.id })}
-                  onClear={() => setHistory([])}
+                  onClear={() => window.api?.history.clear()}
                   onClose={() => closeTab(tab.id)}
                 />
               </div>

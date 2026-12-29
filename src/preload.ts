@@ -382,6 +382,14 @@ const sessions = {
     onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => listen('sessions:chat-approval-cleared', callback),
 };
 
+// ---- Browsing history (main owns it; regular windows only) ----
+const history = {
+    list: (): Promise<{ entries: { url: string; title: string; visitedAt: number }[]; cap: number }> => ipcRenderer.invoke('history:list'),
+    add: (url: string) => ipcRenderer.send('history:add', url),
+    setTitle: (url: string, title: string) => ipcRenderer.send('history:set-title', url, title),
+    clear: () => ipcRenderer.send('history:clear'),
+    onChanged: (callback: (change: any) => void) => listen('history:changed', callback),
+};
 
 contextBridge.exposeInMainWorld('api', {
     ping: ping,
@@ -448,4 +456,5 @@ contextBridge.exposeInMainWorld('api', {
     searchRouteRequest,
     classifyChatInput,
     sessions,
+    history,
 });

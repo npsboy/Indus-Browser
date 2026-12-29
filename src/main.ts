@@ -13,7 +13,7 @@ import type { AgentApprovalBridge, AgentApprovalRequest, ApprovalDecision } from
 import { streamChatReply } from "./chatStream";
 import { chatToolsFor, parseChatActiveTab, type ChatActiveTab, type ChatToolContext } from "./chatReadPage";
 import { isEvalMode, prepareEvalMode, startEvalMode } from "./evalMode";
-import { isValidSessionId, SessionStore, type SessionStatus, type SessionStoreEvent } from "./sessionStore";
+import { HistoryStore, isValidSessionId, SessionStore, type SessionStatus, type SessionStoreEvent } from "./sessionStore";
 import { chatHistoryFor, chatTurnsSinceAgent, isSessionMode, routeSwitchNotice, withChatMarker, withoutRepeatedTask, withViewMode, type ChatTurn, type SessionMode } from "./sessionMessages";
 
 // Benchmark mode (eval/run.js sets INDUS_EVAL); does nothing otherwise. Must run before app is ready.
@@ -1116,14 +1116,17 @@ function stopAgentRun(sessionId: string, opts: { announce?: boolean } = {}) {
 // Transcripts never leave main. Incognito windows have their own sessions, kept in memory only.
 
 let sessionStore: SessionStore;
+let historyStore: HistoryStore;
 
 /** Opens the stores in userData. The benchmark's runs write nothing (they have no sidebar sessions anyway). */
 function openStores() {
     const persist = !isEvalMode();
     const userData = app.getPath("userData");
     sessionStore = new SessionStore({ dir: persist ? path.join(userData, "sessions") : null, onEvent: sendSessionEvent });
+    historyStore = new HistoryStore({ file: persist ? path.join(userData, "history.json") : null });
     try {
         sessionStore.load();
+        historyStore.load();
     } catch (error) {
         console.error("[Sessions] Could not load the saved sessions:", error);
     }
@@ -1135,7 +1138,7 @@ app.on("before-quit", (event) => {
     if (storesFlushed || !sessionStore) return;
     event.preventDefault();
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000));
-    void Promise.race([sessionStore.flush(), timeout]).finally(() => {
+    void Promise.race([Promise.all([sessionStore.flush(), historyStore.flush()]), timeout]).finally(() => {
         storesFlushed = true;
         app.quit();
     });
@@ -1425,3 +1428,37 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
         sessionStore.update(sessionId, { chatBusy: false });
     }
 }
+
+// ---- Browsing history (PLAN.md 3.5) ----------------------------------------------------
+// Regular windows only. The UI keeps a copy for the History page and the address bar's
+// suggestions: it gets the list once (history:list) and then each change (history:changed).
+
+function isRegularShell(sender: Electron.WebContents) {
+    const config = configFor(sender);
+    return !!config && !config.incognito;
+}
+
+function sendHistoryChange(change: unknown) {
+    for (const shell of shellsOfKind(false)) shell.send("history:changed", change);
+}
+
+ipcMain.handle("history:list", (event) => {
+    return isRegularShell(event.sender) ? { entries: historyStore.list(), cap: historyStore.cap } : { entries: [], cap: historyStore.cap };
+});
+
+ipcMain.on("history:add", (event, url: unknown) => {
+    if (!isRegularShell(event.sender) || !isHttpUrl(url)) return;
+    const entry = historyStore.add(url);
+    if (entry) sendHistoryChange({ type: "add", entry });
+});
+
+ipcMain.on("history:set-title", (event, url: unknown, title: unknown) => {
+    if (!isRegularShell(event.sender) || typeof url !== "string" || typeof title !== "string") return;
+    if (historyStore.setTitle(url, title)) sendHistoryChange({ type: "title", url, title: historyStore.list()[0].title });
+});
+
+ipcMain.on("history:clear", (event) => {
+    if (!isRegularShell(event.sender)) return;
+    historyStore.clear();
+    sendHistoryChange({ type: "clear" });
+});
