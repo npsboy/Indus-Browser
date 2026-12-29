@@ -24,9 +24,10 @@ import path from "path";
 import type { AgentTabBridge, AgentTabInfo, AgentTabSurface } from "./agent/agent";
 import { registerView, tabIdOfView } from "./pageRegistry";
 import {
-    activateTab, commitTabUrl, defaultTabs, insertTab, isInternalUrl, isNewTabUrl, layoutPageViews, makeTab, navigateTab,
-    NEW_TAB_URL, normalizeTabs, pickAgentTab, pushClosed, removeOtherTabs, removeTab, reorderTabs, restoreTab, stepTabHistory,
-    type ClosedTab, type InsertOptions, type Rect, type TabData,
+    activateTab, addTabToGroup, commitTabUrl, defaultTabs, GROUP_COLORS, groupTabs, insertTab, isInternalUrl, isNewTabUrl, isTabHidden,
+    layoutPageViews, makeTab, moveGroup, navigateTab, NEW_TAB_URL, normalizeGroups, normalizeTabs, pickAgentTab, pushClosed,
+    regroupMoved, removeOtherTabs, removeTab, removeTabFromGroup, reorderTabs, restoreTab, stepTabHistory, tidyGroups, ungroup,
+    type ClosedTab, type GroupColor, type InsertOptions, type Rect, type TabData, type TabGroup,
 } from "./tabModel";
 
 // Chrome's zoom presets.
@@ -46,6 +47,8 @@ export type TabSnapshot = TabData & {
     audible: boolean;
     muted: boolean;
     error?: TabError;
+    /** Folded away by a collapsed group (the strip doesn't draw it). */
+    hidden: boolean;
 };
 
 export type TabsState = {
@@ -54,6 +57,8 @@ export type TabsState = {
     closedCount: number;
     /** Which tab each conversation's agent works in (sessionId -> tabId). */
     agentTabs: Record<string, string>;
+    /** Tab groups, in strip order of their first tab. */
+    groups: TabGroup[];
 };
 
 /** One-off things that happened in a page, for the renderer (`tabs:event`). */
@@ -136,6 +141,7 @@ export class TabManager {
     private readonly opts: TabManagerOptions;
 
     private tabs: TabData[];
+    private groups: TabGroup[] = [];
     /** Whether tabs came from this launch's store/defaults (true) or may still be replaced by the UI's legacy localStorage copy. */
     private loadedFromStore: boolean;
     private initialized = false;
@@ -177,7 +183,9 @@ export class TabManager {
         this.shell = opts.win.webContents;
         this.ready = new Promise((resolve) => { this.readyResolve = resolve; });
         const stored = opts.storeFile && opts.restoreTabs !== false ? readStore(opts.storeFile) : null;
-        this.tabs = stored ?? defaultTabs(opts.kind.incognito, newId, opts.kind.initialUrl);
+        this.tabs = stored?.tabs ?? defaultTabs(opts.kind.incognito, newId, opts.kind.initialUrl);
+        this.groups = stored?.groups ?? [];
+        this.tidy();
         this.loadedFromStore = !!stored;
         const [width, height] = this.win.getContentSize();
         this.pageArea = { x: 0, y: 88, width, height: Math.max(1, height - 88) };
@@ -216,15 +224,18 @@ export class TabManager {
                 audible: this.audible.has(t.id),
                 muted: this.muted.has(t.id),
                 error: this.errors.get(t.id),
+                hidden: isTabHidden(t, this.groups, this.agentTabs),
             })),
             closedCount: this.closed.length,
             agentTabs: Object.fromEntries(this.agentTabs),
+            groups: this.groups.map((g) => ({ ...g })),
         };
     }
 
     /** Coalesces every change in this tick into one `tabs:state`, re-lays out and saves. */
     private changed() {
         if (this.destroyed) return;
+        this.tidy();
         this.layout();
         this.scheduleSave();
         if (this.stateScheduled) return;
@@ -245,7 +256,7 @@ export class TabManager {
         if (this.saveTimer) clearTimeout(this.saveTimer);
         this.saveTimer = setTimeout(() => {
             this.saveTimer = null;
-            void writeStore(file, this.tabs);
+            void writeStore(file, this.tabs, this.groups);
         }, 400);
     }
 
@@ -292,6 +303,9 @@ export class TabManager {
         const tab = makeTab(id, url || NEW_TAB_URL, !opts.background);
         if (opts.openerId && this.tab(opts.openerId)) this.openerOf.set(id, opts.openerId);
         this.tabs = insertTab(this.tabs, tab, opts, (tabId) => this.openerOf.get(tabId));
+        // A tab opened from a grouped tab joins its group.
+        const openerGroup = this.tab(opts.openerId)?.groupId;
+        if (openerGroup) this.tabs = this.tabs.map((t) => (t.id === id ? { ...t, groupId: openerGroup } : t));
         this.syncViews();
         this.changed();
         return id;
@@ -337,10 +351,133 @@ export class TabManager {
         return last.tab.id;
     }
 
-    reorder(order: string[]) {
-        const next = reorderTabs(this.tabs, order);
+    /**
+     * `movedId` is the tab a drag moved. `groupId` says which group it was dropped in (null: none);
+     * left out, where it landed decides.
+     */
+    reorder(order: string[], movedId?: string, groupId?: string | null) {
+        let next = reorderTabs(this.tabs, order);
+        if (movedId && groupId === undefined) next = regroupMoved(next, movedId);
+        else if (movedId) {
+            const target = groupId && this.group(groupId) ? groupId : undefined;
+            next = next.map((t) => {
+                if (t.id !== movedId || t.groupId === target) return t;
+                const { groupId: _old, ...rest } = t;
+                return target ? { ...rest, groupId: target } : rest;
+            });
+        }
         if (next === this.tabs) return;
         this.tabs = next;
+        this.changed();
+    }
+
+    // ---- Tab groups ----------------------------------------------------------
+
+    /** Restores the group rules after any change (contiguous groups, none empty). */
+    private tidy() {
+        const tidied = tidyGroups(this.tabs, this.groups);
+        this.tabs = tidied.tabs;
+        this.groups = tidied.groups;
+    }
+
+    group(groupId: string | undefined): TabGroup | undefined {
+        return groupId ? this.groups.find((g) => g.id === groupId) : undefined;
+    }
+
+    /** Groups tabs into a new group (named "" until you name it); returns its id. */
+    createGroup(tabIds: string[], opts: { name?: string; color?: GroupColor; collapsed?: boolean; sessionId?: string; id?: string } = {}): string | null {
+        const ids = tabIds.filter((id) => this.tab(id));
+        if (ids.length === 0) return null;
+        const used = new Set(this.groups.map((g) => g.color));
+        const group: TabGroup = {
+            id: opts.id && !this.group(opts.id) ? opts.id : newId(),
+            name: (opts.name ?? "").trim(),
+            color: opts.color ?? GROUP_COLORS.find((c) => c !== "grey" && !used.has(c)) ?? GROUP_COLORS[1],
+            collapsed: !!opts.collapsed,
+            ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        };
+        const next = groupTabs(this.tabs, this.groups, ids, group);
+        this.tabs = next.tabs;
+        this.groups = next.groups;
+        this.changed();
+        return group.id;
+    }
+
+    addToGroup(tabId: string, groupId: string, index?: number) {
+        const next = addTabToGroup(this.tabs, this.groups, tabId, groupId, index);
+        if (next.tabs === this.tabs) return;
+        this.tabs = next.tabs;
+        this.groups = next.groups;
+        this.changed();
+    }
+
+    removeFromGroup(tabId: string) {
+        const next = removeTabFromGroup(this.tabs, this.groups, tabId);
+        if (next.tabs === this.tabs) return;
+        this.tabs = next.tabs;
+        this.groups = next.groups;
+        this.changed();
+    }
+
+    ungroup(groupId: string) {
+        if (!this.group(groupId)) return;
+        const next = ungroup(this.tabs, this.groups, groupId);
+        this.tabs = next.tabs;
+        this.groups = next.groups;
+        this.changed();
+    }
+
+    /** Closes every tab of the group. */
+    closeGroup(groupId: string) {
+        const ids = this.tabs.filter((t) => t.groupId === groupId).map((t) => t.id);
+        for (const id of ids) this.close(id);
+    }
+
+    updateGroup(groupId: string, patch: { name?: string; color?: GroupColor; collapsed?: boolean }) {
+        const group = this.group(groupId);
+        if (!group) return;
+        const next: TabGroup = {
+            ...group,
+            ...(typeof patch.name === "string" ? { name: patch.name.trim().slice(0, 60) } : {}),
+            ...(patch.color && (GROUP_COLORS as readonly string[]).includes(patch.color) ? { color: patch.color } : {}),
+            ...(typeof patch.collapsed === "boolean" ? { collapsed: patch.collapsed } : {}),
+        };
+        if (next.name === group.name && next.color === group.color && next.collapsed === group.collapsed) return;
+        this.groups = this.groups.map((g) => (g.id === groupId ? next : g));
+        this.changed();
+    }
+
+    /** Moves a group before the tab `beforeId` (null = the end). */
+    moveGroup(groupId: string, beforeId: string | null) {
+        const next = moveGroup(this.tabs, groupId, beforeId);
+        if (next === this.tabs) return;
+        this.tabs = next;
+        this.changed();
+    }
+
+    /** A new tab at the end of a group. */
+    newTabInGroup(groupId: string, id?: string): string | null {
+        const last = [...this.tabs].reverse().find((t) => t.groupId === groupId);
+        if (!last) return null;
+        return this.create(NEW_TAB_URL, { id, openerId: last.id });
+    }
+
+    /** Puts the agent's tab in the conversation's own group (made on first use). */
+    private joinAgentGroup(sessionId: string, tabId: string, title?: string) {
+        if (!this.tab(tabId)) return;
+        const existing = this.groups.find((g) => g.sessionId === sessionId);
+        if (existing) {
+            if (this.tab(tabId)?.groupId !== existing.id) this.addToGroup(tabId, existing.id);
+            return;
+        }
+        this.createGroup([tabId], { name: (title ?? "").trim().slice(0, 40) || "Agent task", color: "purple", collapsed: true, sessionId });
+    }
+
+    /** A conversation was deleted: its group stays as an ordinary one (the tabs are yours now). */
+    forgetSession(sessionId: string) {
+        this.agentTabs.delete(sessionId);
+        const group = this.groups.find((g) => g.sessionId === sessionId);
+        if (group) this.groups = this.groups.map((g) => (g.id === group.id ? { id: g.id, name: g.name, color: g.color, collapsed: false } : g));
         this.changed();
     }
 
@@ -780,6 +917,7 @@ export class TabManager {
         if (agentSession && opener) {
             const id = this.create(url, { background: disposition === "background-tab" || !opener.isActive, openerId });
             this.agentTabs.set(agentSession, id);
+            this.joinAgentGroup(agentSession, id);
             this.changed();
             return;
         }
@@ -1096,13 +1234,15 @@ export class TabManager {
      * Picks the tab a conversation's agent works in: the tab it used before, else the tab you're
      * on (a web page or New Tab, not in use by another agent), else a new tab.
      */
-    claimAgentTab(sessionId: string): string {
+    claimAgentTab(sessionId: string, title?: string): string {
         const picked = pickAgentTab(this.tabs, this.agentTabs.get(sessionId), this.tabsBusyWithOtherAgents(sessionId));
         const tabId = picked ?? this.create(NEW_TAB_URL);
         if (this.agentTabs.get(sessionId) !== tabId) {
             this.agentTabs.set(sessionId, tabId);
             this.changed();
         }
+        // Every task gets its own group, collapsed down to the tab the agent is on.
+        this.joinAgentGroup(sessionId, tabId, title);
         return tabId;
     }
 
@@ -1168,8 +1308,9 @@ export class TabManager {
     private destroy() {
         if (this.destroyed) return;
         if (this.saveTimer && this.opts.storeFile) {
+                this.joinAgentGroup(sessionId, tabId);
             clearTimeout(this.saveTimer);
-            void writeStore(this.opts.storeFile, this.tabs);
+            void writeStore(this.opts.storeFile, this.tabs, this.groups);
         }
         this.destroyed = true;
         for (const tabId of [...this.devtools.keys()]) this.destroyDevtools(tabId);
@@ -1181,6 +1322,7 @@ export class TabManager {
             if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
         }
         this.overlays.clear();
+                this.joinAgentGroup(sessionId, target.id);
     }
 }
 
@@ -1225,9 +1367,12 @@ function allowPinch(contents: Electron.WebContents) {
     if (!contents.isDestroyed()) contents.setVisualZoomLevelLimits(1, 4).catch(() => {});
 }
 
-function readStore(file: string): TabData[] | null {
+function readStore(file: string): { tabs: TabData[]; groups: TabGroup[] } | null {
     try {
-        return normalizeTabs(JSON.parse(readFileSync(file, "utf-8"))?.tabs, newId);
+        const saved = JSON.parse(readFileSync(file, "utf-8"));
+        const tabs = normalizeTabs(saved?.tabs, newId);
+        // Version 1 files have no groups.
+        return tabs ? { tabs, groups: normalizeGroups(saved?.groups) } : null;
     } catch {
         return null;
     }
@@ -1236,11 +1381,11 @@ function readStore(file: string): TabData[] | null {
 let writeSeq = 0;
 
 /** Atomic: written to a temp file, then renamed over the old one. */
-async function writeStore(file: string, tabs: TabData[]) {
+async function writeStore(file: string, tabs: TabData[], groups: TabGroup[]) {
     const tmp = `${file}.${process.pid}.${++writeSeq}.tmp`;
     try {
         await fsp.mkdir(path.dirname(file), { recursive: true });
-        await fsp.writeFile(tmp, JSON.stringify({ version: 1, tabs }));
+        await fsp.writeFile(tmp, JSON.stringify({ version: 2, tabs, groups }));
         await fsp.rename(tmp, file);
     } catch (error) {
         console.warn("[Tabs] Could not save the tab list:", error);

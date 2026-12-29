@@ -512,7 +512,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 ipcMain.on('tabs:init', (event, legacyTabs: unknown) => {
     const tabs = tabsFor(event.sender);
-    event.returnValue = tabs ? tabs.init(legacyTabs) : { tabs: [], closedCount: 0, agentTabs: {} };
+    event.returnValue = tabs ? tabs.init(legacyTabs) : { tabs: [], closedCount: 0, agentTabs: {}, groups: [] };
 });
 
 ipcMain.on('tabs:create', (event, request: { id?: string; url?: string; background?: boolean; openerId?: string }) => {
@@ -529,9 +529,31 @@ ipcMain.on('tabs:activate', (event, tabId: string, focusPage?: boolean) => {
 ipcMain.on('tabs:close', (event, tabId: string) => tabsFor(event.sender)?.close(str(tabId)));
 ipcMain.on('tabs:close-others', (event, keepId: string, onlyToRight: boolean) => tabsFor(event.sender)?.closeOthers(str(keepId), !!onlyToRight));
 ipcMain.on('tabs:reopen-closed', (event) => { event.returnValue = tabsFor(event.sender)?.reopenClosed() ?? null; });
-ipcMain.on('tabs:reorder', (event, order: unknown) => {
-    if (Array.isArray(order)) tabsFor(event.sender)?.reorder(order.filter((id): id is string => typeof id === "string"));
+ipcMain.on('tabs:reorder', (event, order: unknown, movedId?: unknown, groupId?: unknown) => {
+    if (Array.isArray(order)) {
+        tabsFor(event.sender)?.reorder(order.filter((id): id is string => typeof id === "string"), str(movedId) || undefined, groupId === null ? null : typeof groupId === "string" ? groupId : undefined);
+    }
 });
+
+// Tab groups. The renderer names the group ids it creates so it can open the rename box at once.
+ipcMain.on('tabs:group-create', (event, tabIds: unknown, id?: unknown) => {
+    if (Array.isArray(tabIds)) tabsFor(event.sender)?.createGroup(tabIds.filter((t): t is string => typeof t === "string"), { id: str(id) || undefined });
+});
+ipcMain.on('tabs:group-add', (event, tabId: unknown, groupId: unknown, index?: unknown) => {
+    tabsFor(event.sender)?.addToGroup(str(tabId), str(groupId), typeof index === "number" && Number.isFinite(index) ? Math.max(0, Math.floor(index)) : undefined);
+});
+ipcMain.on('tabs:group-remove', (event, tabId: unknown) => tabsFor(event.sender)?.removeFromGroup(str(tabId)));
+ipcMain.on('tabs:group-update', (event, groupId: unknown, patch: any) => {
+    tabsFor(event.sender)?.updateGroup(str(groupId), {
+        name: typeof patch?.name === "string" ? patch.name : undefined,
+        color: typeof patch?.color === "string" ? patch.color : undefined,
+        collapsed: typeof patch?.collapsed === "boolean" ? patch.collapsed : undefined,
+    });
+});
+ipcMain.on('tabs:group-move', (event, groupId: unknown, beforeId: unknown) => tabsFor(event.sender)?.moveGroup(str(groupId), str(beforeId) || null));
+ipcMain.on('tabs:group-ungroup', (event, groupId: unknown) => tabsFor(event.sender)?.ungroup(str(groupId)));
+ipcMain.on('tabs:group-close', (event, groupId: unknown) => tabsFor(event.sender)?.closeGroup(str(groupId)));
+ipcMain.on('tabs:group-new-tab', (event, groupId: unknown, id?: unknown) => { tabsFor(event.sender)?.newTabInGroup(str(groupId), str(id) || undefined); });
 ipcMain.on('tabs:navigate', (event, tabId: string, url: string, focusPage?: boolean) => {
     const tabs = tabsFor(event.sender);
     if (!tabs) return;
@@ -1022,7 +1044,7 @@ function agentSlotFor(sessionId: string): AgentSlot {
 async function runAgent(request: AgentRunRequest) {
     const slot = agentSlotFor(request.sessionId);
     // The tab it works in is picked now, while you're still on the tab you asked from.
-    mainTabs()?.claimAgentTab(request.sessionId);
+    mainTabs()?.claimAgentTab(request.sessionId, sessionStore.info(request.sessionId)?.title);
     const chatContext = sanitizeChatContext(request.chatContext);
     await runInSlot(slot, request.sessionId, () => slot.runtime.run(request.text, chatContext.length > 0 ? { chatContext } : {}));
 }
@@ -1032,7 +1054,7 @@ async function resumeAgent(sessionId: string) {
     const known = agentSlots.get(sessionId);
     if (!known?.resumable && !sessionStore.hasTranscript(sessionId)) return;
     const slot = known ?? agentSlotFor(sessionId);
-    mainTabs()?.claimAgentTab(sessionId);
+    mainTabs()?.claimAgentTab(sessionId, sessionStore.info(sessionId)?.title);
     // A run the app was closed in the middle of: this runtime doesn't know how it ended.
     const reason = sessionStore.info(sessionId)?.status === "interrupted" ? "because the app was closed while it was running" : undefined;
     await runInSlot(slot, sessionId, () => slot.runtime.resume(reason ? { reason } : {}));
@@ -1373,6 +1395,7 @@ ipcMain.on("sessions:delete", (event, sessionId: unknown) => {
     stopAgentRun(sessionId, { announce: false });
     agentSlots.delete(sessionId);
     sessionChats.get(sessionId)?.abort();
+    mainTabs()?.forgetSession(sessionId);
     sessionStore.remove(sessionId);
 });
 

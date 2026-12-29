@@ -122,8 +122,13 @@ declare global {
     audible: boolean;
     muted: boolean;
     error?: TabError;
+    groupId?: string;
+    /** Folded away by a collapsed group. */
+    hidden: boolean;
   };
-  type TabsState = { tabs: TabSnapshot[]; closedCount: number; agentTabs: Record<string, string> };
+  type TabGroupColor = "grey" | "blue" | "red" | "yellow" | "green" | "pink" | "purple" | "cyan";
+  type TabGroup = { id: string; name: string; color: TabGroupColor; collapsed: boolean; sessionId?: string };
+  type TabsState = { tabs: TabSnapshot[]; closedCount: number; agentTabs: Record<string, string>; groups: TabGroup[] };
   type PageContextMenuParams = {
     x: number;
     y: number;
