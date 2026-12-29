@@ -68,7 +68,10 @@ export function buildVerifierPayload(prompt: string, input: VerifierInput): Reco
             { role: "user", content: user },
         ]),
         tools: [VERDICT_TOOL],
-        tool_choice: { type: "function", function: { name: "verdict" } },
+        // Not forced: Anthropic models behind OpenRouter reject tool_choice "required" or a named tool
+        // (400 "type tool and any are not supported"). The prompt says to answer only via `verdict`;
+        // a reply without it leaves the answer accepted (parseVerdict returns null).
+        tool_choice: "auto",
         max_tokens: 400,
     };
 }

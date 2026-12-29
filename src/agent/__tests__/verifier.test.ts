@@ -21,7 +21,7 @@ test("the verifier's reply is a forced tool call with a schema, not JSON mode", 
         answer: "Added milk and eggs.",
     }) as any;
     assert.equal(payload.response_format, undefined);
-    assert.deepEqual(payload.tool_choice, { type: "function", function: { name: "verdict" } });
+    assert.equal(payload.tool_choice, "auto"); // forced choices are rejected by Anthropic models via OpenRouter
     const params = payload.tools[0].function.parameters;
     assert.deepEqual(params.required, ["done"]);
     assert.equal(params.properties.done.type, "boolean");
