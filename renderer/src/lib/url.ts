@@ -20,8 +20,9 @@ export function setSearchEngine(engine: SearchEngine) {
   if (engine in SEARCH_ENGINES) searchEngine = engine;
 }
 
-export function searchEngineName() {
-  return SEARCH_ENGINES[searchEngine].name;
+/** The engine's name; pass the setting when rendering, so the name follows it. */
+export function searchEngineName(engine?: SearchEngine) {
+  return SEARCH_ENGINES[engine && engine in SEARCH_ENGINES ? engine : searchEngine].name;
 }
 
 /** "Google Search", "Brave Search", ... for suggestion rows. */
