@@ -729,6 +729,17 @@ ipcMain.handle('shields:set-site', (_event, site: string, up: boolean) => {
 });
 
 // Asked synchronously by every page's guest preload before page scripts run.
+ipcMain.handle('settings:reset', () => {
+    const next = resetSettings();
+    broadcastSettings();
+    return next;
+});
+
+ipcMain.handle('app:about', () => ({
+    version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
+    userData: app.getPath("userData"),
+}));
+
 ipcMain.on('shields:page-flags', (event, url: string) => {
     event.returnValue = { gpc: isTabPage(event.sender) && typeof url === "string" && gpcEnabledFor(url) };
 });
@@ -751,17 +762,6 @@ ipcMain.on('show-item-in-folder', (_event, filePath: string) => {
 
 // Stop / pause / resume act on one conversation's agent; the others keep going.
 ipcMain.on('agent:stop', (_event, sessionId: string) => {
-ipcMain.handle('settings:reset', () => {
-    const next = resetSettings();
-    broadcastSettings();
-    return next;
-});
-
-ipcMain.handle('app:about', () => ({
-    version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
-    userData: app.getPath("userData"),
-}));
-
     stopAgentRun(sessionId);
 });
 
@@ -829,6 +829,7 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
         activeTab,
         incognito,
         mode: getApprovalMode(),
+        ...rememberFor(incognito),
         ...(browserTask ? {
             startBrowserTask: (task: string) => {
                 send(`chat-stream-task-${requestId}`, task);
@@ -851,7 +852,6 @@ ipcMain.on('chat-request-stream', async (event, { requestId, payload }) => {
             role: payload?.agentRole,
             body: chatPayload(payload, true, incognito),
             tools,
-        ...rememberFor(incognito),
             ctx,
             onDelta: (delta) => send(chunkChannel, delta),
             stillWanted: () => !sender.isDestroyed(),
@@ -1152,6 +1152,10 @@ function stopAgentRun(sessionId: string, opts: { announce?: boolean } = {}) {
 
 let sessionStore: SessionStore;
 let historyStore: HistoryStore;
+let downloadStore: ListStore<DownloadRecord>;
+let bookmarkStore: ListStore<Bookmark>;
+let memoryStore: ListStore<MemoryNote>;
+let shortcutStore: ListStore<ShortcutRecord>;
 
 /** Opens the stores in userData. The benchmark's runs write nothing (they have no sidebar sessions anyway). */
 function openStores() {
@@ -1159,9 +1163,19 @@ function openStores() {
     const userData = app.getPath("userData");
     sessionStore = new SessionStore({ dir: persist ? path.join(userData, "sessions") : null, onEvent: sendSessionEvent });
     historyStore = new HistoryStore({ file: persist ? path.join(userData, "history.json") : null });
+    const listStore = <T extends { id: string }>(name: string, cap: number, parse: (raw: unknown) => T | null) =>
+        new ListStore<T>({ file: persist ? path.join(userData, name) : null, cap, parse });
+    downloadStore = listStore("downloads.json", 500, parseDownload);
+    bookmarkStore = listStore("bookmarks.json", 5000, parseBookmark);
+    memoryStore = listStore("memory.json", 100, parseMemoryNote);
+    shortcutStore = listStore("shortcuts.json", 300, parseShortcut);
     try {
         sessionStore.load();
         historyStore.load();
+        downloadStore.load();
+        bookmarkStore.load();
+        memoryStore.load();
+        shortcutStore.load();
     } catch (error) {
         console.error("[Sessions] Could not load the saved sessions:", error);
     }
@@ -1175,10 +1189,6 @@ app.on("before-quit", (event) => {
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000));
     void Promise.race([Promise.all([sessionStore.flush(), historyStore.flush(), downloadStore.flush(), bookmarkStore.flush(), memoryStore.flush(), shortcutStore.flush()]), timeout]).finally(() => {
         storesFlushed = true;
-let downloadStore: ListStore<DownloadRecord>;
-let bookmarkStore: ListStore<Bookmark>;
-let memoryStore: ListStore<MemoryNote>;
-let shortcutStore: ListStore<ShortcutRecord>;
         app.quit();
     });
 });
@@ -1186,19 +1196,9 @@ let shortcutStore: ListStore<ShortcutRecord>;
 /** The app UIs of the regular (or the incognito) windows. */
 function shellsOfKind(incognito: boolean): Electron.WebContents[] {
     const out: Electron.WebContents[] = [];
-    const listStore = <T extends { id: string }>(name: string, cap: number, parse: (raw: unknown) => T | null) =>
-        new ListStore<T>({ file: persist ? path.join(userData, name) : null, cap, parse });
-    downloadStore = listStore("downloads.json", 500, parseDownload);
-    bookmarkStore = listStore("bookmarks.json", 5000, parseBookmark);
-    memoryStore = listStore("memory.json", 100, parseMemoryNote);
-    shortcutStore = listStore("shortcuts.json", 300, parseShortcut);
     for (const [id, config] of windowConfigs) {
         if (config.incognito !== incognito) continue;
         const contents = webContents.fromId(id);
-        downloadStore.load();
-        bookmarkStore.load();
-        memoryStore.load();
-        shortcutStore.load();
         if (contents && !contents.isDestroyed()) out.push(contents);
     }
     return out;
@@ -1433,6 +1433,7 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
             activeTab,
             incognito,
             mode: getApprovalMode(),
+            ...rememberFor(incognito),
             requestApproval: (request) => new Promise<ApprovalDecision>((resolve) => {
                 if (controller.signal.aborted) return resolve("deny");
                 approvals.set(request.id, (decision) => {
@@ -1457,7 +1458,6 @@ async function runSessionChat(sender: Electron.WebContents, sessionId: string, t
             tools: chatToolsFor(activeTab, { browserTask: !incognito, remember: !incognito && getSettings().memoryEnabled }),
             ctx,
             onDelta: (delta) => sendToSessionShells(sessionId, "sessions:stream", delta),
-            ...rememberFor(incognito),
             stillWanted: () => sessionStore.has(sessionId),
             signal: controller.signal,
         });

@@ -66,6 +66,14 @@ declare global {
     secureDns: { mode: "off" | "automatic" | "secure"; provider: "cloudflare" | "quad9" | "google" | "mullvad" | "custom"; customUrl: string };
     proxy: { mode: "system" | "direct" | "custom"; rules: string; bypass: string };
     approvalMode: ApprovalMode;
+    theme: "system" | "dark" | "light";
+    startup: "newtab" | "restore" | "home";
+    homePage: string;
+    showHomeButton: boolean;
+    showBookmarksBar: boolean;
+    downloads: { askWhere: boolean; folder: string };
+    profile: { name: string; avatar: string };
+    memoryEnabled: boolean;
   };
 
   /** How often the agent asks before acting (src/agent/safety). Masking, incognito and sensitive-site approval always apply. */
@@ -80,14 +88,6 @@ declare global {
     agentReason?: string;
     reasons: string[];
     tool: string;
-    theme: "system" | "dark" | "light";
-    startup: "newtab" | "restore" | "home";
-    homePage: string;
-    showHomeButton: boolean;
-    showBookmarksBar: boolean;
-    downloads: { askWhere: boolean; folder: string };
-    profile: { name: string; avatar: string };
-    memoryEnabled: boolean;
     url?: string;
     alwaysOn: boolean;
   };
@@ -273,6 +273,42 @@ declare global {
         onChatApproval: (callback: (sessionId: string, request: ActionApprovalRequest) => void) => (() => void);
         onChatApprovalCleared: (callback: (sessionId: string, id: string) => void) => (() => void);
       };
+      downloads: {
+        list: () => Promise<DownloadRecord[]>;
+        action: (id: string, action: 'pause' | 'resume' | 'cancel' | 'open' | 'show' | 'remove') => void;
+        clear: () => void;
+        chooseFolder: () => Promise<string | null>;
+        onChanged: (callback: (change: DownloadChange) => void) => (() => void);
+      };
+      shortcuts: {
+        list: () => Promise<ShortcutRecord[]>;
+        add: (url: string, title: string) => Promise<ShortcutRecord | null>;
+        update: (id: string, url: string, title: string) => Promise<ShortcutRecord | null>;
+        remove: (id: string) => void;
+        hideSite: (url: string) => void;
+        reset: () => void;
+        onChanged: (callback: (items: ShortcutRecord[]) => void) => (() => void);
+      };
+      bookmarks: {
+        list: () => Promise<Bookmark[]>;
+        add: (url: string, title: string) => Promise<Bookmark | null>;
+        rename: (id: string, title: string) => void;
+        remove: (id: string) => void;
+        onChanged: (callback: (change: BookmarkChange) => void) => (() => void);
+      };
+      memory: {
+        list: () => Promise<MemoryNote[]>;
+        add: (text: string) => Promise<MemoryNote | null>;
+        update: (id: string, text: string) => void;
+        remove: (id: string) => void;
+        clear: () => void;
+        onChanged: (callback: (change: MemoryChange) => void) => (() => void);
+      };
+      clearBrowsingData: (request: { since?: number; history?: boolean; downloads?: boolean; chats?: boolean; cookies?: boolean; cache?: boolean }) => Promise<void>;
+      deleteAllSessions: () => void;
+      toggleFullscreen: () => void;
+      resetSettings: () => Promise<BrowserSettings>;
+      getAbout: () => Promise<{ version: string; electron: string; chrome: string; node: string; userData: string }>;
       history: {
         list: () => Promise<{ entries: BrowsingHistoryEntry[]; cap: number }>;
         add: (url: string) => void;

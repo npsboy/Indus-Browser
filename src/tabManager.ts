@@ -109,13 +109,13 @@ export type TabManagerOptions = {
     isAgentRunning(sessionId: string): boolean;
     /** Where the regular window's tabs are saved across launches; none for incognito. */
     storeFile?: string;
+    /** Whether the saved tabs are reopened (the "Continue where you left off" startup). Default true. */
+    restoreTabs?: boolean;
 };
 
 type PageEntry = {
     view: WebContentsView;
     /** Chromium's history length/index at the last main-frame commit (to tell replaced entries). */
-    /** Whether the saved tabs are reopened (the "Continue where you left off" startup). Default true. */
-    restoreTabs?: boolean;
     lastNav: { length: number; index: number };
     lastPointerDownAt: number;
 };
@@ -621,6 +621,7 @@ export class TabManager {
         case "redo": page.redo(); break;
         case "selectAll": page.selectAll(); break;
         case "print": page.print(); break;
+        case "savePage": void this.savePage(page); break;
         case "replaceMisspelling": if (typeof arg === "string") page.replaceMisspelling(arg); break;
         case "downloadURL": if (typeof arg === "string" && arg) page.downloadURL(arg); break;
         case "copyImageAt": {
@@ -628,6 +629,22 @@ export class TabManager {
             if (typeof point?.x === "number" && typeof point?.y === "number") page.copyImageAt(Math.round(point.x), Math.round(point.y));
             break;
         }
+        }
+    }
+
+    /** "Save page as…": the page as HTML (with its files) or as a PDF, where the user picks. */
+    private async savePage(page: Electron.WebContents) {
+        const name = (page.getTitle() || "page").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 80) || "page";
+        const result = await dialog.showSaveDialog(this.win, {
+            defaultPath: `${name}.html`,
+            filters: [{ name: "Web page (HTML)", extensions: ["html"] }, { name: "PDF", extensions: ["pdf"] }],
+        });
+        if (result.canceled || !result.filePath || page.isDestroyed()) return;
+        try {
+            if (/\.pdf$/i.test(result.filePath)) await fsp.writeFile(result.filePath, await page.printToPDF({}));
+            else await page.savePage(result.filePath, "HTMLComplete");
+        } catch (error) {
+            console.warn("[Tabs] Could not save the page.", error);
         }
     }
 
@@ -758,7 +775,6 @@ export class TabManager {
             this.destroyDevtools(tabId);
             this.win.contentView.removeChildView(entry.view);
             if (this.tab(tabId)) {
-        case "savePage": void this.savePage(page); break;
                 this.errors.set(tabId, { kind: "crash" });
                 this.patch(tabId, { isLoading: false });
             }
@@ -769,22 +785,6 @@ export class TabManager {
             // "background-tab" and, like Chrome, don't take focus.
             setImmediate(() => this.openFromPage(tabId, details.url, details.disposition));
             return { action: "deny" };
-    /** "Save page as…": the page as HTML (with its files) or as a PDF, where the user picks. */
-    private async savePage(page: Electron.WebContents) {
-        const name = (page.getTitle() || "page").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 80) || "page";
-        const result = await dialog.showSaveDialog(this.win, {
-            defaultPath: `${name}.html`,
-            filters: [{ name: "Web page (HTML)", extensions: ["html"] }, { name: "PDF", extensions: ["pdf"] }],
-        });
-        if (result.canceled || !result.filePath || page.isDestroyed()) return;
-        try {
-            if (/\.pdf$/i.test(result.filePath)) await fsp.writeFile(result.filePath, await page.printToPDF({}));
-            else await page.savePage(result.filePath, "HTMLComplete");
-        } catch (error) {
-            console.warn("[Tabs] Could not save the page.", error);
-        }
-    }
-
         });
 
         wc.on("did-start-loading", () => {

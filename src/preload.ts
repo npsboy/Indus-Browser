@@ -399,14 +399,6 @@ const history = {
     onChanged: (callback: (change: any) => void) => listen('history:changed', callback),
 };
 
-contextBridge.exposeInMainWorld('api', {
-    ping: ping,
-    windowConfig,
-    openIncognitoWindow,
-    minimizeWindow,
-    maximizeWindow,
-    closeWindow,
-    tabs,
 // ---- Local data: downloads, bookmarks, memory, clear-data (regular windows only) ----
 const downloads = {
     list: (): Promise<any[]> => ipcRenderer.invoke('downloads:list'),
@@ -446,7 +438,7 @@ const memory = {
 const clearBrowsingData = (request: { since?: number; history?: boolean; downloads?: boolean; chats?: boolean; cookies?: boolean; cache?: boolean }): Promise<void> =>
     ipcRenderer.invoke('data:clear', request);
 
-    overlay,
+contextBridge.exposeInMainWorld('api', {
     toggleFullscreen: () => ipcRenderer.send('window:toggle-fullscreen'),
     resetSettings: (): Promise<any> => ipcRenderer.invoke('settings:reset'),
     getAbout: (): Promise<{ version: string; electron: string; chrome: string; node: string; userData: string }> => ipcRenderer.invoke('app:about'),
@@ -456,6 +448,14 @@ const clearBrowsingData = (request: { since?: number; history?: boolean; downloa
     memory,
     clearBrowsingData,
     deleteAllSessions: () => ipcRenderer.send('sessions:delete-all'),
+    ping: ping,
+    windowConfig,
+    openIncognitoWindow,
+    minimizeWindow,
+    maximizeWindow,
+    closeWindow,
+    tabs,
+    overlay,
     onBrowserCommand,
     onWindowMaximized,
     onWindowBlur,
