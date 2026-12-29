@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useUiBlur } from "../lib/overlay";
+import { useUiBlur } from "../lib/overlayDocs";
 
 export type MenuItem =
   | {
