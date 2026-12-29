@@ -168,6 +168,14 @@ export function openSidebarSession(session: SessionSummary) {
   loadSession(session.id);
 }
 
+/** Deletes every conversation of this window kind (regular or incognito). */
+export function deleteAllSidebarSessions() {
+  window.api?.deleteAllSessions();
+  localStorage.removeItem('indus-browser.session-projects.v1');
+  useSessionsStore.setState({ runningAgents: {} });
+  startNewSidebarSession();
+}
+
 export function deleteSidebarSession(sessionId: string) {
   window.api?.sessions.remove(sessionId);
   setAgentRunState(sessionId, null);

@@ -17,7 +17,7 @@ type ConversationProps = {
 };
 
 /** An agent line is `action → result` (the result is optional); status notices have no arrow. */
-function AgentFeedLine({ text }: { text: string }) {
+export function AgentFeedLine({ text }: { text: string }) {
   const arrow = text.indexOf(' → ');
   return (
     <div className="agent-feed-line">
@@ -32,7 +32,7 @@ function AgentFeedLine({ text }: { text: string }) {
 }
 
 /** A run of agent narration and action lines, which the user can fold away. */
-function AgentFeedGroup({ actions, collapsed, onToggle, children }: { actions: number; collapsed: boolean; onToggle: () => void; children: ReactNode }) {
+export function AgentFeedGroup({ actions, collapsed, onToggle, children }: { actions: number; collapsed: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <div className="agent-feed-group">
       <button type="button" className="agent-feed-group-toggle" onClick={onToggle} aria-expanded={!collapsed}>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -10,6 +10,12 @@ import moreIcon from "../assets/Icons/More-Grey.png";
 import logo from "../assets/logos/Logo-Orange.png";
 import { useLoadingText } from "../hooks/useLoadingText";
 import { useImageAttachment } from "../hooks/useImageAttachment";
+import { ApprovalCard, TakeoverCard } from "../components/ApprovalCard";
+import { AgentFeedGroup, AgentFeedLine } from "../components/AgentSidebar/Conversation";
+import { IS_INCOGNITO } from "../lib/windowConfig";
+import {
+  ASSISTANT_MODE_LABELS, answerApproval, answerChatApproval, deleteAllSidebarSessions, finishTakeover, setAgentRunState, showAgentTab, useSessionsStore,
+} from "../stores/sessionsStore";
 
 const WELCOME_QUOTES = [
   '"The important thing is not to stop questioning." — Albert Einstein',
@@ -51,17 +57,12 @@ function MarkdownCodeBlock({ children, ...props }: React.ComponentPropsWithoutRe
 
 const MARKDOWN_COMPONENTS = { pre: MarkdownCodeBlock };
 
-type ChatMessage = {
-  role: "user" | "conversant" | "system";
-  content: string;
-  imageUrl?: string;
-};
-
+/** A conversation in the list: the same sessions the sidebar shows (main owns them). */
 type ChatSession = {
   id: string;
   title: string;
-  messages: ChatMessage[];
   updatedAt: number;
+  mode: SessionMode;
   projectId?: string;
 };
 
@@ -77,25 +78,13 @@ type ChatPageProps = {
   onUrlChange?: (newUrl: string) => void;
   onTitleChange?: (title: string) => void;
   onExitToNewTab?: () => void;
-  onStartAgentTask?: (taskText: string, history: { role: 'user' | 'assistant'; content: string }[]) => void;
 };
 
-const STORAGE_KEY = "indus-browser.chats.v1";
 const PROJECTS_STORAGE_KEY = "indus-browser.projects.v1";
+// Projects are a page-only grouping: which project each conversation belongs to.
+const PROJECT_MAP_KEY = "indus-browser.session-projects.v1";
 const PROJECT_PREVIEW_LIMIT = 5;
-
-function loadChats(): ChatSession[] {
-  try {
-    const data = localStorage.getItem(STORAGE_KEY);
-    return data ? JSON.parse(data) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveChats(chats: ChatSession[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(chats));
-}
+const NO_APPROVALS: AgentApprovalRequest[] = [];
 
 function loadProjects(): Project[] {
   try {
@@ -110,56 +99,55 @@ function saveProjects(projects: Project[]) {
   localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projects));
 }
 
+function loadProjectMap(): Record<string, string> {
+  try {
+    const data = localStorage.getItem(PROJECT_MAP_KEY);
+    return data ? JSON.parse(data) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveProjectMap(map: Record<string, string>) {
+  localStorage.setItem(PROJECT_MAP_KEY, JSON.stringify(map));
+}
+
+/** Wipes the page-only project assignments (used when every conversation is deleted). */
+export function clearProjectAssignments() {
+  localStorage.removeItem(PROJECT_MAP_KEY);
+}
+
 function formatChatDate(timestamp: number): string {
   const date = new Date(timestamp);
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }
 
-function snippetFor(chat: ChatSession): string {
-  const last = chat.messages[chat.messages.length - 1];
-  if (!last) return "";
-  return last.content.replace(/\s+/g, " ").trim().slice(0, 120);
-}
+const MODE_ICONS: Record<SessionMode, string> = { auto: "auto_awesome", agent: "smart_toy", chat: "chat_bubble" };
 
-const TITLE_OPEN = "<title>";
-const TITLE_CLOSE = "</title>";
-const TITLE_INSTRUCTION =
-  "This is the first message of a new chat. Begin your reply with a very short title for the chat (2-5 words, no quotes or trailing punctuation) wrapped in <title></title> tags, then continue with your normal reply on the next line. The title is never shown as part of your reply.";
-
-// Splits a (possibly partial) streamed reply into the leading <title> and the visible body.
-function splitTitle(raw: string): { title: string | null; body: string } {
-  const text = raw.trimStart();
-  if (!text) return { title: null, body: "" };
-  if (!text.startsWith(TITLE_OPEN)) {
-    // Still might be the start of "<title>" arriving in pieces.
-    return TITLE_OPEN.startsWith(text) ? { title: null, body: "" } : { title: null, body: raw };
-  }
-  const end = text.indexOf(TITLE_CLOSE);
-  if (end === -1) return { title: null, body: "" };
-  return {
-    title: text.slice(TITLE_OPEN.length, end).trim() || null,
-    body: text.slice(end + TITLE_CLOSE.length).trimStart(),
-  };
-}
-
-export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTitleChange, onExitToNewTab, onStartAgentTask }: ChatPageProps) {
+export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTitleChange, onExitToNewTab }: ChatPageProps) {
   const urlObj = new URL(initialUrl);
   const initialQuery = urlObj.searchParams.get("q") || "";
   const existingChatId = urlObj.searchParams.get("id");
   const initialProjectId = urlObj.searchParams.get("project");
-  const initialChatTitle = useRef((urlObj.searchParams.get("title") || "").trim()).current;
 
-  const [chats, setChats] = useState<ChatSession[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const summaries = useSessionsStore((s) => s.summaries);
+  const runningAgents = useSessionsStore((s) => s.runningAgents);
+  const pendingApprovals = useSessionsStore((s) => s.pendingApprovals);
+  const chatApproval = useSessionsStore((s) => s.chatApproval);
+  const chatStreams = useSessionsStore((s) => s.chatStreams);
+
+  const [projects, setProjects] = useState<Project[]>(loadProjects);
+  const [projectMap, setProjectMap] = useState<Record<string, string>>(loadProjectMap);
   const [currentChatId, setCurrentChatId] = useState<string | null>(existingChatId);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(existingChatId ? null : initialProjectId);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [mode, setMode] = useState<SessionMode>("auto");
+  const [showModeMenu, setShowModeMenu] = useState(false);
   const [input, setInput] = useState("");
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isChatSearchOpen, setIsChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
   const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null);
   const [movingChatId, setMovingChatId] = useState<string | null>(null);
   const [isTitleMenuOpen, setIsTitleMenuOpen] = useState(false);
@@ -175,9 +163,9 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   const [draggedChatId, setDraggedChatId] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const [welcomeQuote, setWelcomeQuote] = useState(pickWelcomeQuote);
-  const [streamingReply, setStreamingReply] = useState<string | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [foldedGroups, setFoldedGroups] = useState<Set<number>>(() => new Set());
   const imageAttachment = useImageAttachment();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -191,7 +179,63 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   const isCancellingRename = useRef(false);
   const isCancellingProjectRename = useRef(false);
   const initialized = useRef(false);
+  const seenCurrent = useRef(false);
+  // The conversation whose view is being fetched: its message events are already in the answer.
+  const loadingId = useRef<string | null>(null);
+  const currentIdRef = useRef<string | null>(currentChatId);
+  currentIdRef.current = currentChatId;
+
+  const currentSummary = currentChatId ? summaries[currentChatId] : undefined;
+  const isAgentRunning = !!(currentChatId && runningAgents[currentChatId]);
+  const isAgentPaused = !!(currentChatId && runningAgents[currentChatId]?.paused);
+  const isChatBusy = !!currentSummary?.chatBusy;
+  const streamingReply = currentChatId ? chatStreams[currentChatId] ?? null : null;
+  const approvals = (currentChatId && pendingApprovals[currentChatId]) || NO_APPROVALS;
+  const isLoading = isChatBusy && streamingReply === null && !(chatApproval && chatApproval.sessionId === currentChatId);
   const loadingText = useLoadingText(isLoading);
+
+  // ---- Conversations (main owns them) ---------------------------------------------------
+
+  const chats: ChatSession[] = useMemo(() => Object.values(summaries)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((x) => ({ id: x.id, title: x.title, updatedAt: x.updatedAt, mode: x.mode, projectId: projectMap[x.id] })), [summaries, projectMap]);
+
+  /** Shows conversation `id`: its messages come from main. */
+  const loadChat = (id: string) => {
+    loadingId.current = id;
+    setMessages([]);
+    window.api?.sessions.get(id).then((view) => {
+      if (currentIdRef.current !== id) return;
+      loadingId.current = null;
+      if (!view) return;
+      setMessages(view.messages);
+      setMode(view.mode);
+    }).catch(() => { if (loadingId.current === id) loadingId.current = null; });
+  };
+
+  // Live updates for the open conversation.
+  useEffect(() => {
+    const api = window.api?.sessions;
+    if (!api) return;
+    const off = api.onMessages((id, from, incoming) => {
+      if (id !== currentIdRef.current || loadingId.current === id) return;
+      setMessages((prev) => {
+        if (from <= prev.length) return [...prev.slice(0, from), ...incoming];
+        queueMicrotask(() => loadChat(id)); // missed an update: fetch the whole view again
+        return prev;
+      });
+    });
+    return () => off();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A conversation deleted elsewhere (the sidebar, Settings) leaves this page.
+  useEffect(() => {
+    if (!currentChatId) return;
+    if (summaries[currentChatId]) { seenCurrent.current = true; return; }
+    if (seenCurrent.current) startNewChat();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [summaries, currentChatId]);
 
   // Keep the tab URL in sync with the current chat / project context
   useEffect(() => {
@@ -209,26 +253,14 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   useEffect(() => {
     if (initialized.current) return;
     initialized.current = true;
-
-    const loaded = loadChats();
-    setChats(loaded);
-    setProjects(loadProjects());
-
-    if (existingChatId) {
-      const chat = loaded.find(c => c.id === existingChatId);
-      if (chat) setMessages(chat.messages);
-    } else if (initialQuery) {
-      handleSend(initialQuery);
-    }
+    if (existingChatId) loadChat(existingChatId);
+    else if (initialQuery) void handleSend(initialQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existingChatId, initialQuery]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingReply, approvals.length, chatApproval]);
 
   useEffect(() => {
     if (editingChatId) {
@@ -268,6 +300,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
       if (!titleMenuRef.current?.contains(event.target as Node)) {
         setIsTitleMenuOpen(false);
       }
+      if (!(event.target as HTMLElement).closest?.(".chat-mode-picker")) setShowModeMenu(false);
     };
 
     document.addEventListener("mousedown", closeMenu);
@@ -286,115 +319,41 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
     }
   }, [input]);
 
-  useEffect(() => {
-    if (messages.length > 0) {
-      const activeId = currentChatId || crypto.randomUUID();
-      if (!currentChatId) setCurrentChatId(activeId);
-
-      const generatedTitle = pendingTitleRef.current;
-      pendingTitleRef.current = null;
-      const title = generatedTitle || initialChatTitle || (messages[0]?.content.slice(0, 40) + "..." || "New Chat");
-
-      setChats(prev => {
-        const existing = prev.find(c => c.id === activeId);
-        let updated: ChatSession[];
-        if (existing) {
-          updated = prev.map(c => c.id === activeId ? { ...c, messages, updatedAt: Date.now(), ...(generatedTitle ? { title: generatedTitle } : {}) } : c);
-        } else {
-          updated = [{ id: activeId, title, messages, updatedAt: Date.now(), projectId: activeProjectId || undefined }, ...prev];
-        }
-        updated.sort((a, b) => b.updatedAt - a.updatedAt);
-        saveChats(updated);
-        return updated;
-      });
-    }
-  }, [messages]);
-
-  const pendingTitleRef = useRef<string | null>(null);
   // Mount-only entrance animation (not replayed when switching back to this tab).
   const [isEntering, setIsEntering] = useState(true);
 
-  const requestReply = async (payloadHistory: ChatMessage[], imageUrl?: string) => {
-    setIsLoading(true);
-
-    try {
-      const payloadMessages = payloadHistory.map(m => ({
-        role: m.role === "conversant" ? "assistant" : m.role,
-        content: m.content
-      }));
-
-      // Only the first reply of an untitled chat asks the model for a title.
-      const wantsTitle = !initialChatTitle && !currentChatId && payloadHistory.length === 1;
-      if (wantsTitle) payloadMessages.unshift({ role: "system", content: TITLE_INSTRUCTION });
-
-      let accumulated = "";
-      // Set when the model hands the request to the browser agent (run_browser_task).
-      let task: string | null = null;
-      const result = await window.api!.chatStreamRequest(
-        // The agent is offered only where it can run (main also refuses it in incognito windows).
-        { agentRole: "conversant", messages: payloadMessages, browserTask: !!onStartAgentTask, ...(imageUrl ? { imageUrl } : {}) },
-        (delta: string) => {
-          accumulated += delta;
-          setIsLoading(false);
-          setStreamingReply(wantsTitle ? splitTitle(accumulated).body : accumulated);
-        },
-        undefined,
-        undefined,
-        (requested: string) => { task = requested; }
-      );
-
-      if (!result.error) {
-        const { title, body } = wantsTitle ? splitTitle(accumulated) : { title: null, body: accumulated };
-        if (title) pendingTitleRef.current = title;
-        if (body) {
-          setMessages(prev => [...prev, { role: "conversant", content: body }]);
-        } else if (result.data) {
-          const replyText = typeof result.data.reply === "string" ? result.data.reply : JSON.stringify(result.data.reply);
-          setMessages(prev => [...prev, { role: "conversant", content: replyText }]);
-        }
-        if (task) handOffToAgent(task, payloadHistory);
-      } else {
-        console.error("Server error:", result.status, result.text);
-        setMessages(prev => [...prev, { role: "system", content: `Error ${result.status}: ${result.text}` }]);
-      }
-    } catch (e) {
-      console.error("Chat error", e);
-      setMessages(prev => [...prev, { role: "system", content: `Network Error: ${String(e)}` }]);
-    } finally {
-      setStreamingReply(null);
-      setIsLoading(false);
-    }
-  };
-
+  /** Sends a message; main gives it to chat or to the agent by the mode (the same path as the sidebar). */
   const handleSend = async (text: string) => {
-    if (!text.trim()) return;
+    const body = text.trim();
+    if (!body) return;
+    // In Auto, a message sent while this conversation's agent is running is a follow-up for it.
+    const toAgent = mode === "agent" || (mode === "auto" && isAgentRunning);
+    if (!toAgent && isChatBusy) return;
 
-    const attachedImage = imageAttachment.pendingImage;
-    const newMsg: ChatMessage = { role: "user", content: text, imageUrl: attachedImage?.dataUrl };
-    const updatedMessages = [...messages, newMsg];
-    setMessages(updatedMessages);
+    let id = currentChatId;
+    if (!id) {
+      id = crypto.randomUUID();
+      // A conversation started inside a project belongs to it.
+      if (activeProjectId) assignProject(id, activeProjectId);
+      currentIdRef.current = id;
+      seenCurrent.current = false;
+      setCurrentChatId(id);
+      setActiveProjectId(null);
+    }
     setInput("");
-    imageAttachment.clear();
-    await requestReply(updatedMessages, attachedImage?.dataUrl);
-  };
-
-  /** The chat model handed `taskText` to the browser agent: it runs in the sidebar, with this chat as context. */
-  const handOffToAgent = (taskText: string, conversation: ChatMessage[]) => {
-    setMessages(prev => [...prev, { role: "system", content: "Agent is now running in the sidebar." }]);
-    const history = conversation
-      .filter(m => m.role === "user" || m.role === "conversant")
-      .map(m => ({ role: (m.role === "conversant" ? "assistant" : "user") as 'user' | 'assistant', content: m.content }));
-    onStartAgentTask?.(taskText, history);
-  };
-
-  const regenerateLastReply = () => {
-    if (isLoading) return;
-    const lastIndex = messages.length - 1;
-    if (lastIndex < 0 || messages[lastIndex].role !== "conversant") return;
-
-    const truncated = messages.slice(0, lastIndex);
-    setMessages(truncated);
-    requestReply(truncated);
+    const attachedImage = toAgent ? null : imageAttachment.pendingImage;
+    if (!toAgent) imageAttachment.clear();
+    if (toAgent && !IS_INCOGNITO) setAgentRunState(id, { paused: false });
+    const result = await window.api?.sessions.send({
+      sessionId: id,
+      text: body,
+      mode,
+      ...(attachedImage ? { imageUrl: attachedImage.dataUrl } : {}),
+    });
+    if (result?.error) {
+      if (toAgent) setAgentRunState(id, null);
+      setInput((current) => current || body);
+    }
   };
 
   const handleCopy = async (content: string, index: number) => {
@@ -414,11 +373,31 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend(input);
+      void handleSend(input);
     }
   };
 
+  const stopRun = () => {
+    if (!currentChatId) return;
+    window.api?.stopAgent(currentChatId);
+    setAgentRunState(currentChatId, null);
+  };
+  const togglePause = () => {
+    if (!currentChatId) return;
+    if (isAgentPaused) window.api?.resumeAgent(currentChatId);
+    else window.api?.pauseAgent(currentChatId);
+    setAgentRunState(currentChatId, { paused: !isAgentPaused });
+  };
+  const resumeRun = () => {
+    if (!currentChatId) return;
+    setAgentRunState(currentChatId, { paused: false });
+    window.api?.resumeAgent(currentChatId);
+  };
+
   const startNewChat = () => {
+    currentIdRef.current = null;
+    loadingId.current = null;
+    seenCurrent.current = false;
     setCurrentChatId(null);
     setActiveProjectId(null);
     setMessages([]);
@@ -430,13 +409,18 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   };
 
   const openChat = (chat: ChatSession) => {
+    currentIdRef.current = chat.id;
+    seenCurrent.current = true;
     setCurrentChatId(chat.id);
-    setMessages(chat.messages);
+    setActiveProjectId(null);
+    setMode(chat.mode);
+    loadChat(chat.id);
     setOpenMenuChatId(null);
     setMovingChatId(null);
   };
 
   const openProject = (projectId: string) => {
+    currentIdRef.current = null;
     setCurrentChatId(null);
     setActiveProjectId(projectId);
     setMessages([]);
@@ -457,19 +441,8 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
       isCancellingRename.current = false;
       return;
     }
-
     const nextTitle = editingTitle.trim();
-    if (!nextTitle) {
-      setEditingChatId(null);
-      setEditingTitle("");
-      return;
-    }
-
-    setChats(prev => {
-      const updated = prev.map(c => c.id === editingChatId ? { ...c, title: nextTitle, updatedAt: Date.now() } : c);
-      saveChats(updated);
-      return updated;
-    });
+    if (nextTitle) window.api?.sessions.rename(editingChatId, nextTitle);
     setEditingChatId(null);
     setEditingTitle("");
   };
@@ -493,27 +466,32 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   };
 
   const deleteChat = (chatId: string) => {
-    setChats(prev => {
-      const updated = prev.filter(c => c.id !== chatId);
-      saveChats(updated);
-      return updated;
-    });
-
-    if (chatId === currentChatId) {
-      setCurrentChatId(null);
-      setMessages([]);
-    }
+    window.api?.sessions.remove(chatId);
+    setAgentRunState(chatId, null);
+    if (chatId === currentChatId) startNewChat();
     setOpenMenuChatId(null);
     setMovingChatId(null);
     setIsTitleMenuOpen(false);
   };
 
-  const moveChatToProject = (chatId: string, projectId: string | null) => {
-    setChats(prev => {
-      const updated = prev.map(c => c.id === chatId ? { ...c, projectId: projectId || undefined, updatedAt: Date.now() } : c);
-      saveChats(updated);
-      return updated;
+  const deleteEverything = () => {
+    if (!window.confirm("Delete all conversations, here and in the sidebar? This can't be undone.")) return;
+    deleteAllSidebarSessions();
+    startNewChat();
+  };
+
+  const assignProject = (chatId: string, projectId: string | null) => {
+    setProjectMap((prev) => {
+      const next = { ...prev };
+      if (projectId) next[chatId] = projectId;
+      else delete next[chatId];
+      saveProjectMap(next);
+      return next;
     });
+  };
+
+  const moveChatToProject = (chatId: string, projectId: string | null) => {
+    assignProject(chatId, projectId);
     setMovingChatId(null);
     setOpenMenuChatId(null);
   };
@@ -639,10 +617,10 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
       return updated;
     });
 
-    setChats(prev => {
-      const updated = prev.map(c => c.projectId === projectId ? { ...c, projectId: undefined } : c);
-      saveChats(updated);
-      return updated;
+    setProjectMap(prev => {
+      const next = Object.fromEntries(Object.entries(prev).filter(([, project]) => project !== projectId));
+      saveProjectMap(next);
+      return next;
     });
 
     if (activeProjectId === projectId) {
@@ -662,7 +640,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
   const currentChatTitle = chats.find(c => c.id === currentChatId)?.title || "New chat";
   const activeProject = activeProjectId ? projects.find(p => p.id === activeProjectId) || null : null;
   const isProjectView = !currentChatId && !!activeProject;
-  const isEmptyChat = !isProjectView && messages.length === 0 && !isLoading;
+  const isEmptyChat = !isProjectView && !currentChatId;
 
   const trimmedSearch = chatSearchQuery.trim().toLowerCase();
   const isSearching = trimmedSearch.length > 0;
@@ -713,7 +691,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
           setOpenMenuChatId(openMenuChatId === chat.id ? null : chat.id);
         }}
       >
-        <img src={moreIcon} alt="" />
+        <img src={moreIcon} alt="" className="icon-adaptive" />
       </button>
       {openMenuChatId === chat.id && (
         <div className="chat-item-menu" ref={chatMenuRef} onClick={(event) => event.stopPropagation()}>
@@ -735,7 +713,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
           ) : (
             <>
               <button type="button" className="chat-item-menu-option" onClick={() => renameChat(chat)}>
-                <img src={editIcon} alt="" />
+                <img src={editIcon} alt="" className="icon-adaptive" />
                 <span>Rename</span>
               </button>
               <button type="button" className="chat-item-menu-option" onClick={() => setMovingChatId(chat.id)}>
@@ -753,8 +731,85 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
     </div>
   );
 
+  /** The conversation's messages: your messages, replies, and the agent's steps folded into "N steps" groups. */
+  const renderMessages = () => {
+    const inFeed = (m: SessionMessage | undefined) => m?.role === "narration" || m?.role === "agent";
+    return messages.map((msg, i) => {
+      if (inFeed(msg)) {
+        if (inFeed(messages[i - 1])) return null;
+        let end = i;
+        while (inFeed(messages[end + 1])) end++;
+        const run = messages.slice(i, end + 1);
+        return (
+          <div key={i} className="chat-msg-row conversant">
+            <AgentFeedGroup
+              actions={run.filter((m) => m.role === "agent").length}
+              collapsed={foldedGroups.has(i)}
+              onToggle={() => setFoldedGroups((prev) => { const next = new Set(prev); if (!next.delete(i)) next.add(i); return next; })}
+            >
+              {run.map((m, j) => m.role === "narration"
+                ? <div key={j} className="agent-narration">{m.text}</div>
+                : <AgentFeedLine key={j} text={m.text} />)}
+            </AgentFeedGroup>
+          </div>
+        );
+      }
+      if (msg.role === "user") {
+        return (
+          <div key={i} className="chat-msg-row user">
+            <div className="chat-bubble-inner user"><ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{msg.text}</ReactMarkdown></div>
+          </div>
+        );
+      }
+      if (msg.role === "reply") {
+        return (
+          <div key={i} className="chat-msg-row conversant">
+            <div className="chat-bubble-inner conversant">
+              <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} rehypePlugins={MARKDOWN_REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
+                {msg.text}
+              </ReactMarkdown>
+            </div>
+            <div className="chat-msg-actions">
+              <button type="button" className="chat-icon-btn small" aria-label="Copy message" onClick={() => handleCopy(msg.text, i)}>
+                <span className="material-symbols-outlined">{copiedIndex === i ? "check" : "content_copy"}</span>
+              </button>
+            </div>
+          </div>
+        );
+      }
+      if (msg.role === "mode") {
+        const toAgent = msg.text === "agent";
+        return (
+          <div key={i} className="chat-mode-switch" role="separator">
+            <span className="material-symbols-outlined">{toAgent ? "smart_toy" : "chat_bubble"}</span>
+            Switched to {toAgent ? "Agent" : "Chat"}
+          </div>
+        );
+      }
+      if (msg.role === "view") return null;
+      if ((msg.role as string) === "supervisor") return null;
+      return (
+        <div key={i} className="chat-msg-row system">
+          <div className="chat-bubble-inner system">{msg.text}</div>
+        </div>
+      );
+    });
+  };
+
   const chatInputBox = (
     <div className="chat-input-stack">
+      {isAgentRunning ? (
+        <div className="chat-run-row">
+          <span className="chat-run-label"><span className="assistant-session-running" />{isAgentPaused ? "Agent paused" : "Agent working"}</span>
+          {approvals.length === 0 && <button type="button" className="chat-run-btn" onClick={togglePause}>{isAgentPaused ? "Resume" : "Pause"}</button>}
+          <button type="button" className="chat-run-btn" onClick={stopRun}>Stop</button>
+        </div>
+      ) : currentSummary?.resumable ? (
+        <div className="chat-run-row">
+          <span className="chat-run-label">The agent stopped before finishing.</span>
+          <button type="button" className="chat-run-btn" onClick={resumeRun}>Resume</button>
+        </div>
+      ) : null}
       {imageAttachment.pendingImage && (
         <div className="pending-attachment-chip">
           <img
@@ -802,6 +857,24 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
           }}
           rows={1}
         />
+        {!IS_INCOGNITO && (
+          <div className="chat-mode-picker">
+            <button type="button" className="chat-mode-btn" aria-label="Mode" title="Who answers: Auto picks chat or the browser agent for you" onClick={() => setShowModeMenu((open) => !open)}>
+              <span className="material-symbols-outlined">{MODE_ICONS[mode]}</span>
+              {ASSISTANT_MODE_LABELS[mode]}
+            </button>
+            {showModeMenu && (
+              <div className="chat-mode-menu">
+                {(["auto", "chat", "agent"] as SessionMode[]).map((m) => (
+                  <button key={m} type="button" className={m === mode ? "active" : ""} onClick={() => { setMode(m); setShowModeMenu(false); }}>
+                    <span className="material-symbols-outlined">{MODE_ICONS[m]}</span>
+                    {ASSISTANT_MODE_LABELS[m]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button className="chat-send-btn" onClick={() => handleSend(input)} aria-label="Send message">
           <span className="material-symbols-outlined">arrow_upward</span>
         </button>
@@ -963,12 +1036,12 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
                               setOpenProjectMenuId(openProjectMenuId === project.id ? null : project.id);
                             }}
                           >
-                            <img src={moreIcon} alt="" />
+                            <img src={moreIcon} alt="" className="icon-adaptive" />
                           </button>
                           {openProjectMenuId === project.id && (
                             <div className="chat-item-menu" ref={projectMenuRef} onClick={(event) => event.stopPropagation()}>
                               <button type="button" className="chat-item-menu-option" onClick={() => renameProject(project)}>
-                                <img src={editIcon} alt="" />
+                                <img src={editIcon} alt="" className="icon-adaptive" />
                                 <span>Rename</span>
                               </button>
                               <button type="button" className="chat-item-menu-option delete" onClick={() => deleteProject(project.id)}>
@@ -1026,6 +1099,12 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
               </div>
             )}
           </div>
+          <div className="chat-sidebar-footer">
+            <button type="button" className="chat-delete-all-btn" onClick={deleteEverything} disabled={chats.length === 0}>
+              <span className="material-symbols-outlined">delete_sweep</span>
+              Delete all chats
+            </button>
+          </div>
         </div>
       )}
 
@@ -1061,7 +1140,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
                       setIsTitleMenuOpen(false);
                     }}
                   >
-                    <img src={editIcon} alt="" />
+                    <img src={editIcon} alt="" className="icon-adaptive" />
                     <span>Rename</span>
                   </button>
                   <button
@@ -1096,7 +1175,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
                       setIsTitleMenuOpen(false);
                     }}
                   >
-                    <img src={editIcon} alt="" />
+                    <img src={editIcon} alt="" className="icon-adaptive" />
                     <span>Rename</span>
                   </button>
                   <button
@@ -1146,7 +1225,7 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
                   <div key={chat.id} className="chat-project-list-item" onClick={() => openChat(chat)}>
                     <div className="chat-project-list-main">
                       <div className="chat-project-list-title">{chat.title}</div>
-                      <div className="chat-project-list-snippet">{snippetFor(chat)}</div>
+                      <div className="chat-project-list-snippet">{ASSISTANT_MODE_LABELS[chat.mode]}</div>
                     </div>
                     <div className="chat-project-list-date">{formatChatDate(chat.updatedAt)}</div>
                   </div>
@@ -1166,63 +1245,35 @@ export default function ChatPage({ tabId: _tabId, initialUrl, onUrlChange, onTit
           <>
             <div className="chat-messages-container">
               <div className="chat-messages-pad">
-                {messages.map((msg, i) => {
-                  const isLastConversant = msg.role === "conversant" && i === messages.length - 1 && streamingReply === null;
-                  return (
-                    <div key={i} className={`chat-msg-row ${msg.role}`}>
-                      <div className={`chat-bubble-inner ${msg.role}`}>
-                        {msg.imageUrl && (
-                          <img src={msg.imageUrl} alt="attachment" className="chat-msg-attached-image" />
-                        )}
-                        <ReactMarkdown
-                          remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-                          rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                          components={MARKDOWN_COMPONENTS}
-                        >
-                          {msg.content}
-                        </ReactMarkdown>
-                      </div>
-                      {msg.role === "conversant" && (
-                        <div className="chat-msg-actions">
-                          <button
-                            type="button"
-                            className="chat-icon-btn small"
-                            aria-label="Copy message"
-                            onClick={() => handleCopy(msg.content, i)}
-                          >
-                            <span className="material-symbols-outlined">
-                              {copiedIndex === i ? "check" : "content_copy"}
-                            </span>
-                          </button>
-                          {isLastConversant && !isLoading && (
-                            <button
-                              type="button"
-                              className="chat-icon-btn small"
-                              aria-label="Regenerate response"
-                              onClick={regenerateLastReply}
-                            >
-                              <span className="material-symbols-outlined">refresh</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {renderMessages()}
                 {streamingReply !== null && (
                   <div className="chat-msg-row conversant">
                     <div className="chat-bubble-inner conversant">
-                      <ReactMarkdown
-                        remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-                        rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                        components={MARKDOWN_COMPONENTS}
-                      >
+                      <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} rehypePlugins={MARKDOWN_REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
                         {streamingReply}
                       </ReactMarkdown>
                     </div>
                   </div>
                 )}
-                {isLoading && streamingReply === null && <div className="chat-msg-row conversant"><div className="chat-bubble-inner conversant">{loadingText}</div></div>}
+                {approvals.map((request) => request.kind === "action" ? (
+                  <ApprovalCard
+                    key={request.id}
+                    request={request}
+                    title={request.alwaysOn ? "Approval needed (always asked)" : "Approval needed"}
+                    onDecide={(decision) => currentChatId && answerApproval(currentChatId, request.id, decision)}
+                  />
+                ) : (
+                  <TakeoverCard
+                    key={request.id}
+                    request={request}
+                    onDone={() => currentChatId && finishTakeover(currentChatId, request.id)}
+                    onShowTab={currentChatId ? () => showAgentTab(currentChatId) : undefined}
+                  />
+                ))}
+                {chatApproval && chatApproval.sessionId === currentChatId && (
+                  <ApprovalCard request={chatApproval.request} title="Share this page with the chat?" onDecide={answerChatApproval} />
+                )}
+                {isLoading && <div className="chat-msg-row conversant"><div className="chat-bubble-inner conversant">{loadingText}</div></div>}
                 <div ref={messagesEndRef} />
               </div>
             </div>

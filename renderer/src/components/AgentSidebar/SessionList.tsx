@@ -1,4 +1,4 @@
-import { ASSISTANT_MODE_LABELS, deleteSidebarSession, openSidebarSession, useSessionsStore } from "../../stores/sessionsStore";
+import { ASSISTANT_MODE_LABELS, deleteAllSidebarSessions, deleteSidebarSession, openSidebarSession, useSessionsStore } from "../../stores/sessionsStore";
 
 function formatSessionDate(timestamp: number): string {
   const date = new Date(timestamp);
@@ -15,6 +15,15 @@ export default function SessionList({ sessions }: { sessions: SessionSummary[] }
 
   return (
     <div className="assistant-session-history">
+      {sessions.length > 0 && (
+        <button
+          type="button"
+          className="assistant-session-delete-all"
+          onClick={() => { if (window.confirm("Delete all conversations? This can't be undone.")) deleteAllSidebarSessions(); }}
+        >
+          Delete all chats
+        </button>
+      )}
       {sessions.filter(s => s.mode === assistantMode).length === 0 ? (
         <div className="assistant-session-empty">No {ASSISTANT_MODE_LABELS[assistantMode].toLowerCase()} sessions yet.</div>
       ) : (
