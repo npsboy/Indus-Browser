@@ -4,10 +4,10 @@
  */
 import { z } from "zod";
 import { defineTool, type ToolDefinition } from "./registry";
-import { num, optChoice, optFlag, optInt, optRisk, optText, text } from "./fields";
+import { checklistItems, num, optChoice, optFlag, optInt, optRisk, optText, text } from "./fields";
 
 /** Shared by every action tool: saved to the notepad as part of the action, at no extra step. */
-export const noteField = () => optText("Short log line saved to your notepad (your memory) as part of this action. Fill it in on nearly every action: what you saw, decided and why, what is done or already checked (e.g. \"Checked the whole cart: only AAA batteries + Oreos, nothing extra\"). Leave empty only if this step taught you nothing new.");
+export const noteField = () => optText("Optional. A fact to save in your notepad as part of this action, at no extra step: something from this page you will need after leaving it (a price, code, address, the best option so far). Leave it out for routine steps: your earlier steps and their results stay in the conversation.");
 
 /** Shared by every page-changing action: the model flags actions it judges sensitive, so the approval gate can ask the user. */
 export const riskField = () => optRisk("Set true if this action may be sensitive or hard to undo: spending money, placing an order, sending a message or email, deleting something, changing account or security settings, or sharing personal data. The user may be asked to approve it first.");
@@ -118,18 +118,6 @@ export function writeNotesTool(texts: { description: string; text: string; mode:
     });
 }
 
-export function readNotesTool(): ToolDefinition {
-    return defineTool({
-        name: "read_notes",
-        kind: "meta",
-        description: "Read your full notepad. Only needed when your notes are too long to be shown to you automatically.",
-        schema: z.object({
-            explanation: explanationField("one tiny sentence describing why you are reading your notes."),
-        }),
-        toCommand: () => ({ type: "agent:read_notes" }),
-    });
-}
-
 export function readPageTool(texts: { description: string; maxWords: string; wholePage: string }): ToolDefinition {
     return defineTool({
         name: "read_page",
@@ -153,5 +141,18 @@ export function finalAnswerTool(texts: { description: string; answer: string }):
             answer: text(texts.answer),
         }),
         toCommand: a => ({ type: "agent:final_answer", text: a.answer }),
+    });
+}
+
+export function planTool(): ToolDefinition {
+    return defineTool({
+        name: "plan",
+        kind: "meta",
+        description: "Write or update your checklist for a task with several steps or items. Send the WHOLE list each time: the first time to plan, later to tick items off (done: true) or revise them. It takes effect at once, can go in the same reply as an action, is shown to you every step and to the user as progress. Skip it for simple tasks.",
+        schema: z.object({
+            items: checklistItems("The checklist, in order: short items, each with done true once finished."),
+            explanation: explanationField("one tiny sentence describing what changed in the plan."),
+        }),
+        toCommand: a => ({ type: "agent:plan", items: a.items.map(i => ({ text: i.text, done: i.done === true })) }),
     });
 }

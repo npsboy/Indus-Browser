@@ -67,7 +67,7 @@ function reportUsage(agentRole: AgentRole, response: Response) {
 type WorkerCapabilities = { cacheHints: boolean; roles: string[] | null };
 let capabilities: Promise<WorkerCapabilities> | null = null;
 /** Old Worker: closest old role for each new one. */
-const LEGACY_ROLE: Partial<Record<AgentRole, AgentRole>> = { agent_strong: "supervisor", verifier: "supervisor" };
+const LEGACY_ROLE: Partial<Record<AgentRole, string>> = { agent_strong: "supervisor", verifier: "supervisor" };
 
 export function workerCapabilities(fetchImpl: typeof fetch = fetch): Promise<WorkerCapabilities> {
     if (!capabilities) {
@@ -309,23 +309,6 @@ export function readCompletion(data: any): { reply: string; toolCalls: ToolCall[
         tool: toolCalls[0] ?? null,
         ...(reasoning ? { reasoningDetails: reasoning } : {}),
     };
-}
-
-/** Request body for a reply in JSON mode (planner, supervisor and the checks). */
-export function jsonModePayload(messages: LlmMessage[], imageUrl?: string) {
-    return { messages: buildMessages(messages, imageUrl), response_format: { type: "json_object" } };
-}
-
-/** Parses a JSON-mode reply, falling back to the outermost {...}. Throws if none parses. */
-export function parseJsonReply(reply: string): any {
-    try {
-        return JSON.parse(reply);
-    } catch (error) {
-        const start = reply.indexOf("{");
-        const end = reply.lastIndexOf("}");
-        if (start === -1 || end <= start) throw error;
-        return JSON.parse(reply.slice(start, end + 1));
-    }
 }
 
 /** Asks the decision model (Jev): state + typed questions in, typed answers out. */

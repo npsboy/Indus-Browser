@@ -35,16 +35,17 @@ export type ActionCommand =
 
 export type NotesMode = "append" | "replace" | "edit";
 export type WriteNotesCommand = { type: "agent:write_notes"; text: string; mode: NotesMode; find?: string };
-export type ReadNotesCommand = { type: "agent:read_notes" };
 export type ReadPageCommand = { type: "agent:read_page"; maxWords?: number; wholePage: boolean };
 /** How the agent sees the page from its next step on (replaces request_screenshot + set_mode, PLAN.md 2.5). */
 export type ViewMode = "text" | "screenshot_once" | "screenshot_always";
 export type ViewCommand = { type: "agent:view"; mode: ViewMode };
 export type RequestTakeoverCommand = { type: "agent:request_takeover"; reason: string };
+/** The agent's checklist, written whole each time (PLAN.md 2.4). */
+export type PlanCommand = { type: "agent:plan"; items: { text: string; done: boolean }[] };
 
 /** Meta tools: no page action, no approval gate, no settle wait; they run at once. */
 export type MetaCommand =
-    | WriteNotesCommand | ReadNotesCommand | ReadPageCommand
+    | WriteNotesCommand | ReadPageCommand | PlanCommand
     | ViewCommand | RequestTakeoverCommand;
 
 export type FinalAnswerCommand = { type: "agent:final_answer"; text: string };

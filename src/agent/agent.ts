@@ -10,13 +10,13 @@ import {
 } from "./elementLabeler";
 import {
     GRID_MODE_REGISTRY, LABEL_MODE_REGISTRY,
-    type ActionCommand, type CallOutcome, type MetaCommand, type ReadNotesCommand, type WriteNotesCommand,
+    type ActionCommand, type CallOutcome, type MetaCommand, type WriteNotesCommand,
 } from "./tools";
 import {
     classifyCall, detectPageChange, isFailureResult, runBatch,
     type CallClass, type CallOutcome as BatchCallOutcome, type PageState,
 } from "./batch";
-import { askDecider, buildMessages, jsonModePayload, parseJsonReply, postLlm, readCompletion } from "./llm";
+import { buildMessages, postLlm, readCompletion, type AgentRole } from "./llm";
 import { readFileSync, promises as fsPromises } from "fs";
 import { untrusted } from "./untrusted";
 import type { AgentApprovalBridge } from "./approvalTypes";
@@ -29,6 +29,13 @@ import {
 } from "./surface";
 import { armPageActivity, pageActivity, waitForSettle, SETTLE_CAP_MS, SETTLE_QUIET_MS } from "./pageActivity";
 import { scrollPollState } from "./settle";
+import {
+    appendAssistant, appendObservation, appendTask, appendToolResult, appendUserNote, applyCompaction, closeOpenTurn,
+    compactionCut, createTranscript, fallbackSummary, formatChecklist, historySize, isTranscript, latestObservation,
+    normalizeChecklist, renderForSummary, tasksOf, toLlmMessages, uniqueCallIds,
+    type AgentTranscript, type ChecklistItem,
+} from "./transcript";
+import { buildVerifierPayload, MAX_VERIFIER_REJECTIONS, parseVerdict, shouldVerify, type Verdict } from "./verifier";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -78,70 +85,20 @@ const taskTips: TaskTip[] = readFileSync(join(__dirname, "prompts/task-tips.md")
     });
 const agentPrompt = taskTips.length === 0 ? basePrompt
     : `${basePrompt.trimEnd()}\n\n**Task tips** (use one only when it fits what you are doing):\n\n${taskTips.map(t => `### ${t.description || t.id}\n${t.text}`).join("\n\n")}\n`;
-const plannerPrompt =readFileSync(join(__dirname, "prompts/planner-prompt.md"), "utf-8");
-const completionCheckPrompt = readFileSync(join(__dirname, "prompts/completion-check-prompt.md"), "utf-8");
-const progressCheckPrompt = readFileSync(join(__dirname, "prompts/progress-check-prompt.md"), "utf-8");
-const supervisorPrompt = readFileSync(join(__dirname, TARGETING_MODE === "labels" ? "prompts/supervisor-prompt.md" : "prompts/supervisor-prompt-grid.md"), "utf-8");
-const supervisorInstruction = readFileSync(join(__dirname, "prompts/supervisor-instruction.md"), "utf-8").trim();
-// Questions for the decision model (Jev): typed questions, not chat prompts.
-const repetitionQuestion = JSON.parse(readFileSync(join(__dirname, "prompts/jev/repetition-question.json"), "utf-8"));
-/** Below this, a "progressing" verdict from Jev still goes to the supervisor. */
-const REPETITION_CHECK_MIN_CONFIDENCE = 0.7;
-const simpleTaskQuestion = JSON.parse(readFileSync(join(__dirname, "prompts/jev/simple-task-question.json"), "utf-8"));
-/** How sure the decider must be that a task is simple before the planner is skipped. */
-const SKIP_PLANNER_MIN_CONFIDENCE = 0.8;
-/** Yes/no questions for the planning decider (planner notepad / screenshot); goes with the planner (PLAN.md 2.4). */
-const contextQuestions: Record<string, unknown> = JSON.parse(readFileSync(join(__dirname, "prompts/jev/context-questions.json"), "utf-8"));
-/** Context blocks of an agent call. All are always sent when present (no decider withholding, PLAN.md 2.3). */
-type ContextId = "conversation" | "open_tabs" | "scroll_position" | "older_actions";
-/** Past actions sent with an agent call: the last RECENT_ACTIONS_ALWAYS_SHOWN, plus older ones up to MAX_PAST_ACTIONS_SHOWN. */
-const RECENT_ACTIONS_ALWAYS_SHOWN = 5;
-const MAX_PAST_ACTIONS_SHOWN = 20;
+/** The optional end-of-run verifier's instructions (verifier.ts). */
+const verifierPrompt = readFileSync(join(__dirname, "prompts/verifier-prompt.md"), "utf-8");
+/** Instructions for summarising a long history (rule 2 in transcript.ts). */
+const summaryPrompt = readFileSync(join(__dirname, "prompts/summary-prompt.md"), "utf-8");
 
-/** The planning decider's yes/no answer counts as "needed" from this probability (or when missing). */
-const CONTEXT_MIN_PROBABILITY = 0.5;
-/** True when the decider's yes/no answer for `key` is missing or at least CONTEXT_MIN_PROBABILITY. */
-function deciderSaysNeeded(answers: any, key: string): boolean {
-    const p = answers?.[key]?.noul;
-    return typeof p !== "number" || p >= CONTEXT_MIN_PROBABILITY;
-}
-
-export type AgentTaskPlan = {
-    complexity: string;
-    tasks: string[];
-};
-
-export type AgentRunResumeState = {
-    plan?: AgentTaskPlan;
-    startTaskIndex?: number;
-    /** The agent's notepad at the time the previous attempt failed. */
-    notes?: string;
-};
-
-export class AgentRunError extends Error {
-    readonly instruction: string;
-    readonly plan: AgentTaskPlan;
-    readonly resumeTaskIndex: number;
-    readonly notes: string;
-
-    constructor(message: string, options: {
-        instruction: string;
-        plan: AgentTaskPlan;
-        resumeTaskIndex: number;
-        notes: string;
-        cause?: unknown;
-    }) {
-        super(message);
-        this.name = "AgentRunError";
-        this.instruction = options.instruction;
-        this.plan = options.plan;
-        this.resumeTaskIndex = options.resumeTaskIndex;
-        this.notes = options.notes;
-        if (options.cause !== undefined) {
-            (this as Error & { cause?: unknown }).cause = options.cause;
-        }
-    }
-}
+/** History size (characters, see historySize) from which its old part is summarised (rule 2 in transcript.ts). */
+const COMPACT_AT_CHARS = 60_000;
+/** Model turns kept verbatim when the history is summarised. */
+const COMPACT_KEEP_TURNS = 8;
+/**
+ * Role the summary is written by: a cheap model, and not `agent`, whose calls the benchmark
+ * counts as the agent's turns (src/evalMode.ts).
+ */
+const SUMMARY_ROLE: AgentRole = "titler";
 
 class AgentStoppedError extends Error {
     constructor(message = "Agent stopped by user") {
@@ -157,9 +114,9 @@ class AgentPausedError extends Error {
     }
 }
 
-
 export { AgentTabClosedError };
 export type { AgentTabBridge, AgentTabInfo, AgentTabSurface } from "./surface";
+export type { AgentTranscript, ChecklistItem } from "./transcript";
 
 export type AgentRuntimeOptions = {
     /** Sends an agent event to the UI; main tags it with the agent's conversation. */
@@ -167,22 +124,57 @@ export type AgentRuntimeOptions = {
     tabs: AgentTabBridge;
     /** Approval gate + user takeover (PLAN.md 1.2). Without it, gated actions are denied (fail closed). */
     approvals?: AgentApprovalBridge;
+    /** The conversation's transcript to start from (e.g. one a SessionStore read back); a new one otherwise. */
+    transcript?: AgentTranscript;
+    /** Called after every change to the transcript, with the live object (persist a JSON copy; debounce there). */
+    onTranscriptChange?: (transcript: AgentTranscript) => void;
+};
+
+/** A conversation turn the agent wasn't part of (a chat reply in the same conversation). */
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+
+export type AgentRunOptions = {
+    /** Replaces the runtime's transcript before running (e.g. one restored from disk). */
+    transcript?: AgentTranscript;
+    /** Chat turns of this conversation since the agent's last run, added before the task so it sees them. */
+    chatContext?: ChatTurn[];
+};
+
+/**
+ * How a run ended. done: final answer; warned: the agent ended with a warning; stopped: by the
+ * user; budget: step/time budget used up; stuck: kept repeating an action; failed: an error
+ * (e.g. the model's endpoint after its retries).
+ */
+export type AgentRunStatus = "done" | "warned" | "stopped" | "budget" | "stuck" | "failed";
+
+export type AgentRunResult = {
+    /** The final answer ("" if there is none). */
+    answer: string;
+    status: AgentRunStatus;
+    /** For "failed": what went wrong. */
+    error?: string;
+    /** The transcript is kept and resume() continues it (budget, stuck, failed). */
+    resumable: boolean;
 };
 
 export type AgentRuntime = {
-    run(instruction: string, resumeState?: AgentRunResumeState): Promise<string>;
+    /** Runs `instruction` as the next request of the conversation, appended to its transcript. */
+    run(instruction: string, options?: AgentRunOptions): Promise<AgentRunResult>;
+    /** Continues the transcript after a run ended resumable (no new request). */
+    resume(options?: { transcript?: AgentTranscript }): Promise<AgentRunResult>;
+    /** The live transcript (plain JSON data). Don't mutate it; copy it (JSON) to persist. */
+    getTranscript(): AgentTranscript;
     setStopped(stopped: boolean): void;
     setPaused(paused: boolean): void;
     isStopped(): boolean;
 };
 
 /**
- * Creates one agent. Each sidebar conversation gets its own, so several can run
- * at once — each in its own tab, with its own plan, actions, notepad and labels.
+ * Creates one agent. Each sidebar conversation gets its own, so several can run at once,
+ * each in its own tab, with its own transcript (which holds its notepad and checklist).
  */
 export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     const { emit, tabs, approvals } = options;
-
     let pendingFetchAbortController: AbortController | null = null;
 
     function throwIfStopped(): void {
@@ -203,325 +195,29 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         throwIfStopped();
     }
 
-    type PlannerReply = { complexity: string; tasks?: string[]; notes_edits?: unknown };
+    /** The conversation with the model (PLAN.md 2.1, transcript.ts); also holds the notepad and checklist. */
+    let transcript: AgentTranscript = options.transcript && isTranscript(options.transcript) ? options.transcript : createTranscript();
 
-    /**
-     * `includeNotes`: whether to send the notepad (the decider may judge it unneeded).
-     * `leftOut`: context deliberately not sent, named so the planner doesn't assume it saw it.
-     */
-    async function planTask(userPrompt: string, screenshot: string | undefined, includeNotes: boolean, leftOut: string[]): Promise<PlannerReply | null> {
-        throwIfStopped();
-        pendingFetchAbortController = new AbortController();
-        let response: Response;
+    /** Tells the owner (e.g. a SessionStore) the transcript changed. */
+    function changed(): void {
         try {
-            response = await postLlm("planner", jsonModePayload([
-                { role: "system", content: plannerPrompt },
-                {
-                    role: "user",
-                    // On a follow-up, the notepad says what's already done (including the
-                    // previous plan's checklist), so the new plan covers only what's left.
-                    content: `This is the user's request. "${userPrompt}"` + (includeNotes && agentNotes
-                        ? `\n\nThe agent's notepad from earlier in this conversation (what was already done and found):\n${agentNotes}`
-                        : "") + (leftOut.length > 0
-                        ? `\n\n(Not attached, judged unnecessary for planning: ${leftOut.join("; ")}.)`
-                        : ""),
-                }
-            ], screenshot), pendingFetchAbortController.signal);
+            options.onTranscriptChange?.(transcript);
         } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") {
-                if (agentStopped) throw new AgentStoppedError();
-                if (agentPaused) throw new AgentPausedError();
-            }
-            throw error;
-        } finally {
-            pendingFetchAbortController = null;
-        }
-
-        throwIfStopped();
-        if (!response.ok) {
-            console.error(`Planner endpoint error ${response.status}:`, await response.text());
-            return null;
-        }
-        try {
-            return parseJsonReply(readCompletion(await response.json()).reply) as PlannerReply;
-        } catch (e) {
-            console.error("Failed to parse planner reply:", e);
-            return null;
+            console.warn("[Agent] onTranscriptChange failed:", error);
         }
     }
 
-    /**
-     * Cheap gate in front of the supervisor: asks the decision model (Jev, via the decider role)
-     * whether the repeated actions look like a stuck loop or like progress (e.g. moves in a game).
-     * Only a confident "progressing" skips the supervisor; anything else (stuck, escalate —
-     * needs a screenshot or a smarter model —, low confidence, an error) hands over to it.
-     */
-    async function jevSeesStuckLoop(mainTask: string, currentTask: string, repeatedAction: PastAction): Promise<boolean> {
-        try {
-            const answers = await askDecider({
-                task: mainTask,
-                current_step: currentTask,
-                repeated_action: `${repeatedAction.tool}: ${repeatedAction.explanation ?? ""}`,
-                recent_actions: past_actions.slice(-10).map(a => `${a.tool}: ${a.explanation ?? ""}${a.result ? ` (${a.result})` : ""}`),
-                agent_notepad: agentNotes.slice(-1000),
-            }, { stuck: repetitionQuestion }, AbortSignal.timeout(5000));
-            const answer = answers.stuck;
-            console.log(`[Agent] repetition check: ${answer?.choice} (confidence ${answer?.confidence})`);
-            return !(answer?.choice === "progressing" && typeof answer.confidence === "number" && answer.confidence >= REPETITION_CHECK_MIN_CONFIDENCE);
-        } catch (error) {
-            console.warn("[Agent] repetition check failed, falling back to supervisor:", error);
-            return true;
-        }
-    }
-
-    async function runSupervisor(mainTask: string, plan: AgentTaskPlan, currentTaskIndex: number, screenshot: string | undefined) {
-        throwIfStopped();
-        const currentTask = plan.tasks[currentTaskIndex] ?? "";
-        const recentActions = past_actions.slice(-15);
-        pendingFetchAbortController = new AbortController();
-        let response: Response;
-        try {
-            response = await postLlm("supervisor", jsonModePayload([
-                { role: "system", content: supervisorPrompt },
-                {
-                    role: "user",
-                    content: [
-                        `Main task: ${JSON.stringify(mainTask)}`,
-                        `Current macro task index: ${currentTaskIndex}`,
-                        `Current macro task: ${JSON.stringify(currentTask)}`,
-                        `Full plan: ${JSON.stringify(plan.tasks)}`,
-                        `Recent actions: ${JSON.stringify(recentActions)}`,
-                        `Agent's notepad (its short-term memory):\n${agentNotes || "(empty)"}`,
-                        supervisorInstruction
-                    ].join("\n")
-                }
-            ], screenshot), pendingFetchAbortController.signal);
-        } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") {
-                if (agentStopped) throw new AgentStoppedError();
-                if (agentPaused) throw new AgentPausedError();
-            }
-            throw error;
-        } finally {
-            pendingFetchAbortController = null;
-        }
-
-        throwIfStopped();
-        if (!response.ok) {
-            const errText = await response.text();
-            console.error(`Supervisor endpoint error ${response.status}:`, errText);
-            return null;
-        }
-
-        try {
-            return parseJsonReply(readCompletion(await response.json()).reply) as { abnormal_repetition: boolean; refined_prompt?: string; notes_edits?: unknown };
-        } catch (e) {
-            console.error("Failed to parse supervisor reply:", e);
-            return null;
-        }
-    }
-
-    /**
-     * Asked when a task runs out of step/time budget: is the agent still making real progress
-     * (worth more budget) or genuinely stuck? Null if the check itself fails — the caller then
-     * treats the agent as stuck, as it did before this check existed.
-     */
-    async function checkProgress(mainTask: string, plan: AgentTaskPlan, currentTaskIndex: number, screenshot: string | undefined): Promise<{ progressing: boolean; reason?: string } | null> {
-        throwIfStopped();
-        pendingFetchAbortController = new AbortController();
-        let response: Response;
-        try {
-            response = await postLlm("supervisor", jsonModePayload([
-                { role: "system", content: progressCheckPrompt },
-                {
-                    role: "user",
-                    content: [
-                        `Main task: ${JSON.stringify(mainTask)}`,
-                        `Current macro task index: ${currentTaskIndex}`,
-                        `Current macro task: ${JSON.stringify(plan.tasks[currentTaskIndex] ?? "")}`,
-                        `Full plan: ${JSON.stringify(plan.tasks)}`,
-                        `Recent actions: ${JSON.stringify(past_actions.slice(-15))}`,
-                        `Agent's notepad:\n${agentNotes || "(empty)"}`,
-                    ].join("\n"),
-                },
-            ], screenshot), pendingFetchAbortController.signal);
-        } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") {
-                if (agentStopped) throw new AgentStoppedError();
-                if (agentPaused) throw new AgentPausedError();
-            }
-            console.error("Progress check failed:", error);
-            return null;
-        } finally {
-            pendingFetchAbortController = null;
-        }
-        throwIfStopped();
-        if (!response.ok) {
-            console.error(`Progress check endpoint error ${response.status}:`, await response.text());
-            return null;
-        }
-        try {
-            const parsed = parseJsonReply(readCompletion(await response.json()).reply);
-            return typeof parsed?.progressing === "boolean" ? parsed : null;
-        } catch (e) {
-            console.error("Failed to parse progress check reply:", e);
-            return null;
-        }
-    }
-
-    /**
-     * Asks a checker model whether the final answer really covers the whole request
-     * (as combined with the conversation). Null if the check itself fails — then the
-     * answer is accepted rather than blocking the run.
-     */
-    async function checkCompletion(overallRequest: string, answer: string): Promise<{ complete: boolean; remaining?: string } | null> {
-        throwIfStopped();
-        pendingFetchAbortController = new AbortController();
-        let response: Response;
-        try {
-            response = await postLlm("supervisor", jsonModePayload([
-                { role: "system", content: completionCheckPrompt },
-                {
-                    role: "user",
-                    content: [
-                        `Overall request:\n${overallRequest}`,
-                        `Agent's notepad:\n${agentNotes || "(empty)"}`,
-                        `Recent actions: ${JSON.stringify(past_actions.slice(-12))}`,
-                        `Final answer: ${JSON.stringify(answer)}`,
-                    ].join("\n\n"),
-                },
-            ]), pendingFetchAbortController.signal);
-        } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") {
-                if (agentStopped) throw new AgentStoppedError();
-                if (agentPaused) throw new AgentPausedError();
-            }
-            console.error("Completion check failed:", error);
-            return null;
-        } finally {
-            pendingFetchAbortController = null;
-        }
-        throwIfStopped();
-        if (!response.ok) {
-            console.error(`Completion check endpoint error ${response.status}:`, await response.text());
-            return null;
-        }
-        try {
-            const parsed = parseJsonReply(readCompletion(await response.json()).reply);
-            return typeof parsed?.complete === "boolean" ? parsed : null;
-        } catch (e) {
-            console.error("Failed to parse completion check reply:", e);
-            return null;
-        }
-    }
-
-    /**
-     * First gate, in one decider request (Jev, via the decider role): is the task simple enough
-     * to skip the planner, and if not, does the planner need the notepad and a screenshot?
-     * Only a confident "simple" skips the planner; anything else (complex, low confidence, an
-     * error) goes through it, which can still call it simple. A missing or failed answer counts
-     * as the context being needed.
-     */
-    async function askPlanningDecider(userPrompt: string): Promise<{ simple: boolean; needsNotepad: boolean; needsScreenshot: boolean }> {
-        throwIfStopped();
-        try {
-            const answers = await askDecider({
-                task: userPrompt,
-                agent_notepad: agentNotes.slice(-1500),
-            }, {
-                simple: simpleTaskQuestion,
-                ...(agentNotes ? { planner_notepad: contextQuestions.planner_notepad } : {}),
-                planner_screenshot: contextQuestions.planner_screenshot,
-            }, AbortSignal.timeout(5000));
-            const answer = answers.simple;
-            const decision = {
-                simple: answer?.choice === "simple" && typeof answer.confidence === "number" && answer.confidence >= SKIP_PLANNER_MIN_CONFIDENCE,
-                needsNotepad: deciderSaysNeeded(answers, "planner_notepad"),
-                needsScreenshot: deciderSaysNeeded(answers, "planner_screenshot"),
-            };
-            console.log(`[Agent] simple-task check: ${answer?.choice} (confidence ${answer?.confidence}); planner notepad p=${answers.planner_notepad?.noul ?? "-"}, screenshot p=${answers.planner_screenshot?.noul ?? "-"}`);
-            return decision;
-        } catch (error) {
-            console.warn("[Agent] simple-task check failed, using the planner with full context:", error);
-            return { simple: false, needsNotepad: true, needsScreenshot: true };
-        }
-    }
-
-    async function buildTaskPlan(instruction: string): Promise<AgentTaskPlan> {
-        const decision = await askPlanningDecider(instruction);
-        if (decision.simple) {
-            console.log("Decider is confident the task is simple; skipping the planner.");
-            return { complexity: "simple", tasks: [instruction] };
-        }
-
-        const leftOut: string[] = [];
-        if (agentNotes && !decision.needsNotepad) leftOut.push("the agent's notepad from earlier in this conversation");
-        // Let the planner see what the agent's tab shows right now, if it needs to; planning still works without it.
-        let screenshot: string | undefined;
-        if (decision.needsScreenshot) {
-            try {
-                screenshot = (await takeScreenshot())?.base64 || undefined;
-            } catch (e) {
-                if (e instanceof AgentStoppedError || e instanceof AgentPausedError) throw e;
-                console.warn("Planner screenshot failed; planning without it:", e);
-            }
-        } else {
-            leftOut.push("a screenshot of the agent's current tab");
-        }
-        const plannerResult = await planTask(instruction, screenshot, decision.needsNotepad, leftOut);
-        if (!plannerResult) {
-            throw new Error("Planner failed to generate a plan.");
-        }
-
-        console.log("Planner result:", plannerResult);
-        applyNotesEdits(plannerResult.notes_edits, "planner");
-
-        if (plannerResult.complexity === "complex") {
-            console.log("Planner determined the task is complex.");
-            const tasks = plannerResult.tasks;
-            if (!tasks || tasks.length === 0) {
-                throw new Error("Planner marked task as complex but did not return any subtasks.");
-            }
-
-            return {
-                complexity: plannerResult.complexity,
-                tasks,
-            };
-        }
-
-        return {
-            complexity: plannerResult.complexity,
-            tasks: [instruction],
-        };
-    }
-
-    /**
-     * The agent's notepad: short-term memory it writes and reads through the
-     * write_notes / read_notes tools. It lasts for the whole run, across macro
-     * tasks (which otherwise share no memory).
-     */
-    let agentNotes = "";
-    /** Set by read_notes so the next agent call gets the whole notepad even when it's too long to inline. */
-    let showFullNotesNextCall = false;
-    /** Notes up to this size are sent with every agent call; past it, only the most recent part is (all of it after read_notes). */
-    const NOTES_INLINE_LIMIT = 4000;
-    const NOTES_MAX_LENGTH = 20000;
+    /** The notepad is shown whole in every step's observation; this caps it. */
+    const NOTES_MAX_LENGTH = 8000;
 
     function notesContext(): string {
-        if (!agentNotes) {
-            return "\n\nYour notepad (short-term memory): empty. Use write_notes to save anything you'll need later.";
-        }
-        const header = "\n\n=== YOUR NOTEPAD (short-term memory, written by you earlier in this task) ===\n";
-        const footer = "\n=== END OF NOTEPAD ===";
-        if (agentNotes.length <= NOTES_INLINE_LIMIT || showFullNotesNextCall) {
-            return `${header}${agentNotes}${footer}`;
-        }
-        // Too long to send whole: show the most recent part of the log, cut at a line boundary.
-        let tail = agentNotes.slice(-NOTES_INLINE_LIMIT);
-        const firstBreak = tail.indexOf("\n");
-        if (firstBreak !== -1 && firstBreak < tail.length - 1) tail = tail.slice(firstBreak + 1);
-        const hidden = agentNotes.length - tail.length;
-        return `${header}[${hidden} characters of older notes hidden — call read_notes to see everything, or tidy up with write_notes mode "replace"]\n${tail}${footer}`;
+        if (!transcript.notes) return "\n\nYour notepad: empty.";
+        return `\n\n=== YOUR NOTEPAD (written by you earlier) ===\n${transcript.notes}\n=== END OF NOTEPAD ===`;
+    }
+
+    function checklistContext(): string {
+        if (transcript.checklist.length === 0) return "";
+        return `\n\nYour checklist (update it with plan):\n${formatChecklist(transcript.checklist)}`;
     }
 
     /** The agent's tab as of the last check; when it changes, the agent has more than one tab in play. */
@@ -587,16 +283,21 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     /** Updates the notepad and mirrors it to the UI's live notepad panel. */
     function setAgentNotes(notes: string): void {
-        agentNotes = notes;
-        emit("agent:notes", agentNotes);
+        transcript.notes = notes;
+        emit("agent:notes", notes);
+        changed();
     }
 
-    /** Applies a write_notes / read_notes command and returns the result shown to the model in past actions. */
-    function applyNotesCommand(cmd: WriteNotesCommand | ReadNotesCommand): string {
-        if (cmd.type === "agent:read_notes") {
-            showFullNotesNextCall = true;
-            return agentNotes ? `the full notepad (${agentNotes.length} chars) is included in the next step` : "notepad is empty";
-        }
+    /** Replaces the checklist and shows it in the sidebar. */
+    function setChecklist(items: ChecklistItem[]): void {
+        transcript.checklist = items;
+        emit("agent:plan", items);
+        changed();
+    }
+
+    /** Applies a write_notes command and returns its result for the model. */
+    function applyNotesCommand(cmd: WriteNotesCommand): string {
+        const agentNotes = transcript.notes;
         const text = cmd.text;
         let next: string;
         if (cmd.mode === "edit") {
@@ -605,9 +306,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const find = cmd.find ?? "";
             if (!find) return `failed: mode "edit" needs \`find\` (the exact text in your notepad to overwrite).`;
             const count = agentNotes.split(find).length - 1;
-            if (count === 0) {
-                return `failed: \`find\` text not found in your notepad. Copy it exactly from YOUR NOTEPAD${agentNotes.length > NOTES_INLINE_LIMIT ? " (older notes are hidden — read_notes shows them)" : ""}.`;
-            }
+            if (count === 0) return "failed: `find` text not found in your notepad. Copy it exactly from YOUR NOTEPAD.";
             if (count > 1) return `failed: \`find\` text appears ${count} times in your notepad. Include more of the surrounding text so it's unique.`;
             const at = agentNotes.indexOf(find);
             const before = agentNotes.slice(0, at);
@@ -626,66 +325,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
         setAgentNotes(next);
         return cmd.mode === "edit"
-            ? `edited; notepad is now ${agentNotes.length} chars`
-            : `saved; notepad is now ${agentNotes.length} chars`;
-    }
-
-    const PLAN_HEADER = "PLAN (steps are ticked off as they're finished):";
-
-    /**
-     * Writes a new plan checklist into the notepad. A new plan covers everything still left
-     * (the planner sees the old one), so it takes the place of any earlier PLAN: the earlier
-     * unfinished steps are dropped and only its finished ones are kept, as a record of what's done.
-     */
-    function writePlanToNotes(tasks: string[]): void {
-        const planText = `${PLAN_HEADER}\n${tasks.map((t, i) => `[ ] ${i + 1}. ${t}`).join("\n")}`;
-        const kept: string[] = [];
-        let insertAt = -1;
-        let inPlan = false;
-        for (const line of agentNotes.split("\n")) {
-            if (line.trim().startsWith("PLAN (")) {
-                if (insertAt === -1) insertAt = kept.length;
-                inPlan = true;
-                continue;
-            }
-            // Old checklist lines go, wherever they ended up; finished ones are kept as plain history.
-            const step = line.match(/^\s*\[([ x\-])\]\s*\d+\.\s*(.*)$/i);
-            if (inPlan && step) {
-                if (step[1].toLowerCase() === "x") kept.push(`Done earlier: ${step[2]}`);
-                continue;
-            }
-            if (inPlan && !line.trim()) continue;
-            kept.push(line);
-        }
-        if (insertAt === -1) {
-            applyNotesCommand({ type: "agent:write_notes", mode: "append", text: planText });
-            return;
-        }
-        kept.splice(insertAt, 0, planText);
-        applyNotesCommand({ type: "agent:write_notes", mode: "replace", text: kept.join("\n").trim() });
-    }
-
-    /**
-     * Applies the `notes_edits` the planner or supervisor returned, so they can fix the agent's
-     * notepad too (tick off steps, correct a wrong fact, drop a stale plan). Each edit is
-     * { mode: "append" | "edit" | "replace", text, find? }; appended lines are tagged with who wrote them.
-     */
-    function applyNotesEdits(edits: unknown, source: "planner" | "supervisor"): void {
-        if (!Array.isArray(edits)) return;
-        for (const edit of edits) {
-            if (!edit || typeof edit !== "object") continue;
-            const { mode, text, find } = edit as { mode?: unknown; text?: unknown; find?: unknown };
-            const safeMode = mode === "edit" || mode === "replace" ? mode : "append";
-            const safeText = typeof text === "string" ? text : "";
-            if (safeMode === "append" && !safeText.trim()) continue;
-            const result = applyNotesCommand({
-                type: "agent:write_notes",
-                mode: safeMode,
-                text: safeMode === "append" ? `(${source}) ${safeText}` : safeText,
-                find: typeof find === "string" ? find : undefined,
-            });
-            console.log(`[Agent] ${source} notepad ${safeMode}: ${result}`);
-        }
+            ? `edited; notepad is now ${transcript.notes.length} chars`
+            : `saved; notepad is now ${transcript.notes.length} chars`;
     }
 
     type ScrollPosition = { y: number; viewport: number; height: number; inner: boolean };
@@ -813,60 +454,17 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             : `\nView: text (text snapshot, no screenshot). Call view "screenshot_once" to see the page once, or view "screenshot_always" for a screenshot every step.`;
     }
 
-    async function GetAction(userPrompt:string, imageurl:string, currentUrl?: string, openTabs?: AgentTabInfo[], elements?: LabeledElement[], scrollPosition?: ScrollPosition, overallRequest?: string, screenNote?: string, domText?: string){
+    /**
+     * Sends one request for `role` with Stop / Pause wired to its abort (they end it at once),
+     * and returns the response body. Throws on an HTTP error (postLlm already retried
+     * network errors, timeouts, 429 and 5xx).
+     */
+    async function postJson(role: AgentRole, payload: Record<string, unknown>): Promise<any> {
         throwIfStopped();
-        const formatActions = (from: number, to: number) => past_actions.slice(from, to).map(({ callId: _callId, ...a }, i) => `${from + i + 1}. ${JSON.stringify(a)}`).join("\n");
-        const firstShownAction = Math.max(0, past_actions.length - MAX_PAST_ACTIONS_SHOWN);
-        const firstRecentAction = Math.max(0, past_actions.length - RECENT_ACTIONS_ALWAYS_SHOWN);
-        // Context blocks, sent whenever present.
-        const optional: Partial<Record<ContextId, string>> = {};
-        // A sub-task (or a supervisor's refined prompt) on its own loses the conversation it came from.
-        if (overallRequest) optional.conversation = `\n\nOverall request this is part of (including the conversation so far):\n${overallRequest}\n`;
-        if (openTabs && openTabs.length > 0) {
-            // Titles are written by the pages, so they are untrusted too.
-            optional.open_tabs = `\nOpen tabs:\n${untrusted(openTabs.map((t, i) => `  ${t.isAgentTab ? '[your tab] ' : ''}Tab ${i + 1}: ${t.title || 'Untitled'} — ${t.url}`).join('\n'), "tab titles")}`;
-        }
-        if (scrollPosition) optional.scroll_position = `\nScroll position: ${describeScrollPosition(scrollPosition)}`;
-        if (firstRecentAction > firstShownAction) optional.older_actions = formatActions(firstShownAction, firstRecentAction);
-
-        const screenContext = screenNote ? `\nNote: ${screenNote}` : "";
-        const elementsContext = domText !== undefined
-            ? `\nPage snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${untrusted(domText, currentUrl)}`
-            : elements
-                ? `\nInteractive elements on screen (label, element):\n${untrusted(formatElementList(elements), currentUrl)}`
-                : "";
-        const block = (id: ContextId) => optional[id] ?? "";
-        const actionsText = [block("older_actions"), formatActions(firstRecentAction, past_actions.length)].filter(Boolean).join("\n");
-        const contextName = (id: ContextId) => id.replace(/_/g, " ");
-        const attached = [
-            imageurl && "screenshot",
-            domText !== undefined ? "page snapshot" : elements && "elements",
-            past_actions.length > 0 && "past actions",
-            agentNotes && "notepad",
-            pageTextNextCall && "page text",
-            ...(Object.keys(optional) as ContextId[]).map(contextName),
-        ].filter(Boolean);
-        console.log(`context added: ${attached.join(", ") || "none"}`);
         pendingFetchAbortController = new AbortController();
         let response: Response;
         try {
-            response = await postLlm("agent", {
-                messages: buildMessages([
-                    // The static prompt is cached (prompt caching); anything that changes per
-                    // step must come after it, or every step pays for the full prompt.
-                    { role: "system", content: agentPrompt, cache: true },
-                    ...(past_actions.length > 0
-                        ? [{ role: "system" as const, content: "Previous actions taken so far:\n" + actionsText }]
-                        : []),
-                    { role: "user", content: `User task: "${userPrompt}"${block("conversation")}${currentUrl ? `\nCurrent URL: ${currentUrl}` : ""}${modeContext(!!imageurl)}${screenContext}${block("scroll_position")}${block("open_tabs")}${elementsContext}${notesContext()}${pageTextNextCall}` }
-                ], imageurl || undefined),
-                tools: TOOL_REGISTRY.specs,
-                // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
-                // write even the user-facing final_answer text as JSON.)
-                tool_choice: "required",
-                // Several calls in one reply run as a batch (PLAN.md 2.5, batch.ts).
-                parallel_tool_calls: true,
-            }, pendingFetchAbortController.signal);
+            response = await postLlm(role, payload, pendingFetchAbortController.signal);
         } catch (error) {
             if (error instanceof Error && error.name === "AbortError") {
                 if (agentStopped) throw new AgentStoppedError();
@@ -876,17 +474,121 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         } finally {
             pendingFetchAbortController = null;
         }
-
         throwIfStopped();
         if (!response.ok) {
             const errText = await response.text();
-            console.error(`Agent endpoint error ${response.status}:`, errText);
-            throw new Error(`Agent action endpoint returned ${response.status}: ${errText}`);
+            console.error(`[Agent] ${role} endpoint error ${response.status}:`, errText);
+            throw new Error(`The ${role} model's endpoint returned ${response.status}: ${errText.slice(0, 300)}`);
         }
-        const data = await response.json();
+        return response.json();
+    }
+
+    /** One model turn: the whole transcript after the static system prompt (PLAN.md 2.1). */
+    async function callModel() {
+        const data = await postJson("agent", {
+            messages: buildMessages(toLlmMessages(transcript, agentPrompt)),
+            tools: TOOL_REGISTRY.specs,
+            // Every agent step must be a tool call. (JSON mode isn't used here: it made the model
+            // write even the user-facing final_answer text as JSON.)
+            tool_choice: "required",
+            // Several calls in one reply run as a batch (PLAN.md 2.5, batch.ts).
+            parallel_tool_calls: true,
+        });
         const cachedTokens = data.usage?.prompt_tokens_details?.cached_tokens ?? 0;
         console.log(`[Agent] usage: prompt=${data.usage?.prompt_tokens ?? "?"} cached=${cachedTokens} completion=${data.usage?.completion_tokens ?? "?"}`);
-        return { ...readCompletion(data), usage: data.usage ?? null };
+        return readCompletion(data);
+    }
+
+    type ObservationParts = {
+        currentUrl?: string;
+        hasImage: boolean;
+        screenNote?: string;
+        scrollPosition?: ScrollPosition;
+        openTabs: AgentTabInfo[];
+        elements?: LabeledElement[];
+        domText?: string;
+    };
+
+    /**
+     * The newest observation: everything that changes per step, which goes only in the last
+     * message (PLAN.md 2.1). Page text is wrapped as untrusted (PLAN.md 1.2).
+     */
+    function observationText(o: ObservationParts): string {
+        const parts: string[] = [o.currentUrl ? `Current URL: ${o.currentUrl}` : "Current page: a browser page (not a website)"];
+        const mode = modeContext(o.hasImage);
+        if (mode) parts.push(mode.trim());
+        if (o.screenNote) parts.push(`Note: ${o.screenNote}`);
+        if (o.scrollPosition) parts.push(`Scroll position: ${describeScrollPosition(o.scrollPosition)}`);
+        if (o.openTabs.length > 0) {
+            // Titles are written by the pages, so they are untrusted too.
+            parts.push(`Open tabs:\n${untrusted(o.openTabs.map((t, i) => `  ${t.isAgentTab ? "[your tab] " : ""}Tab ${i + 1}: ${t.title || "Untitled"} — ${t.url}`).join("\n"), "tab titles")}`);
+        }
+        if (o.domText !== undefined) {
+            parts.push(`Page snapshot (what's on screen, top to bottom; [number] = interactive element with its label):\n${untrusted(o.domText, o.currentUrl)}`);
+        } else if (o.elements) {
+            parts.push(`Interactive elements on screen (label, element):\n${untrusted(formatElementList(o.elements), o.currentUrl)}`);
+        }
+        return `The page now:\n${parts.join("\n")}${checklistContext()}${notesContext()}${pageTextNextCall}`;
+    }
+
+    /** What an observation turns into once a newer one exists (rule 1 in transcript.ts). */
+    function observationPlaceholder(currentUrl: string | undefined): string {
+        return `[Earlier page view omitted. It showed ${currentUrl ?? "a browser page"}.]`;
+    }
+
+    /** Rule 2 (transcript.ts): once the history is long, its old part becomes one summary. */
+    async function compactIfLong(): Promise<void> {
+        if (historySize(transcript) < COMPACT_AT_CHARS) return;
+        const cut = compactionCut(transcript, COMPACT_KEEP_TURNS);
+        if (cut === null) return;
+        const old = transcript.messages.slice(0, cut);
+        let summary: string | null = null;
+        try {
+            const data = await postJson(SUMMARY_ROLE, {
+                messages: buildMessages([
+                    { role: "system", content: summaryPrompt },
+                    { role: "user", content: renderForSummary(old) },
+                ]),
+                reasoning: { effort: "low" },
+                max_tokens: 2000,
+            });
+            summary = readCompletion(data).reply.trim() || null;
+        } catch (error) {
+            if (error instanceof AgentStoppedError || error instanceof AgentPausedError) throw error;
+            console.warn("[Agent] Summary request failed; using a summary written by code:", error);
+        }
+        applyCompaction(transcript, cut, summary ?? fallbackSummary(old));
+        changed();
+        console.log(`[Agent] Summarised ${cut} earlier messages (${summary ? "model" : "code"} summary); history is now ${historySize(transcript)} chars.`);
+    }
+
+    /** The messages of the current request: from its task message on (the whole transcript if a summary replaced it). */
+    function currentRequestMessages() {
+        let from = 0;
+        transcript.messages.forEach((m, i) => { if (m.role === "user" && m.kind === "task") from = i; });
+        return transcript.messages.slice(from);
+    }
+
+    /** The optional verifier's verdict on a final answer (verifier.ts); null if the check fails (the answer is then accepted). */
+    async function verifyAnswer(answer: string): Promise<Verdict | null> {
+        emit("agent:action", "Checking that everything you asked for is done.");
+        try {
+            const data = await postJson("verifier", buildVerifierPayload(verifierPrompt, {
+                requests: tasksOf(transcript.messages),
+                checklist: transcript.checklist,
+                notes: transcript.notes,
+                steps: renderForSummary(currentRequestMessages(), 20_000),
+                page: latestObservation(transcript),
+                answer,
+            }));
+            const verdict = parseVerdict(data);
+            console.log(`[Agent] Verifier: ${verdict ? (verdict.done ? "done" : `not done (${verdict.missing ?? ""})`) : "no usable verdict"}`);
+            return verdict;
+        } catch (error) {
+            if (error instanceof AgentStoppedError || error instanceof AgentPausedError) throw error;
+            console.warn("[Agent] Verifier failed; accepting the answer:", error);
+            return null;
+        }
     }
 
     /** What the UI says about the agent's own tab. */
@@ -963,21 +665,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
         console.error("takeDomSnapshot: no agent surface after retries");
         return null;
-    }
-
-    /**
-     * The supervisor and progress check judge from a screenshot, and in DOM mode the last step
-     * usually had none, so take one now. They run rarely, so the cost is small.
-     */
-    async function screenshotForReview(existing: string | undefined): Promise<string | undefined> {
-        if (existing) return existing;
-        try {
-            return (await takeScreenshot())?.base64 || undefined;
-        } catch (e) {
-            if (e instanceof AgentStoppedError || e instanceof AgentPausedError) throw e;
-            console.warn("Screenshot for the supervisor failed; it will judge without one:", e);
-            return undefined;
-        }
     }
 
     async function takeScreenshot(): Promise<ScreenshotResult | null> {
@@ -1112,8 +799,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         return { base64: processedBase64, w, h, winW, winH, elements };
     }
 
-
-    let past_actions: PastAction[] = [];
     /** Labels from this agent's latest screenshot. */
     let currentLabels: LabelMap = new Map();
     /** How the agent sees the page; see ObservationMode. Reset at the start of each run. */
@@ -1128,19 +813,30 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         emit("agent:mode", TARGETING_MODE === "labels" ? mode : "visual");
     }
 
-    /** What a meta tool did: its result for the model, what goes into its past-actions entry, and whether the sidebar shows it. */
+    /** What a meta tool did: its result for the model, what goes into its action-log entry, and whether the sidebar shows it. */
     type MetaOutcome = { result: string; parameters: Record<string, unknown>; explanation: string; announce: boolean };
 
     /** One handler per meta command type (the registry's meta tools); the compiler checks none is missing. */
     const metaHandlers: { [T in MetaCommand["type"]]: (cmd: Extract<MetaCommand, { type: T }>) => Promise<MetaOutcome> } = {
-        // The notes themselves aren't copied into past actions: the notepad is already in every call.
         "agent:write_notes": async cmd => ({
             parameters: { mode: cmd.mode, chars: cmd.text.length, ...(cmd.mode === "edit" ? { find: String(cmd.find ?? "").slice(0, 80) } : {}) },
             result: applyNotesCommand(cmd),
             explanation: "Updated my notes.",
             announce: true,
         }),
-        "agent:read_notes": async cmd => ({ result: applyNotesCommand(cmd), parameters: {}, explanation: "Read my notes.", announce: true }),
+        // The checklist (PLAN.md 2.4): the sidebar shows it on its own, so no action line.
+        "agent:plan": async cmd => {
+            const items = normalizeChecklist(cmd.items);
+            setChecklist(items);
+            runState.maxChecklistItems = Math.max(runState.maxChecklistItems, items.length);
+            const done = items.filter(i => i.done).length;
+            return {
+                result: items.length === 0 ? "checklist cleared" : `checklist saved (${done} of ${items.length} done); it is shown to you every step`,
+                parameters: { items: items.length, done },
+                explanation: "Updated my checklist.",
+                announce: false,
+            };
+        },
         "agent:read_page": async cmd => ({
             result: await applyReadPage(cmd.maxWords, cmd.wholePage),
             parameters: {
@@ -1190,21 +886,43 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     let agentRunning = false;
 
     /**
-     * Step budget per task, in model turns (PLAN.md 2.5): one agent call = one turn, however
+     * Step budget per run, in model turns (PLAN.md 2.5): one agent call = one turn, however
      * many tool calls its reply carries. A turn interrupted by Pause before its reply arrived
-     * doesn't count.
+     * doesn't count. Resume starts a fresh budget.
      */
     const MAX_TURNS_PER_TASK = 40;
     const MAX_TASK_DURATION_MS = 5 * 60 * 1000;
-    /** Times the supervisor may grant a fresh step/time budget to a task it judges to be progressing. */
-    const MAX_BUDGET_EXTENSIONS_PER_TASK = 2;
-    const MAX_SUPERVISOR_INTERVENTIONS_PER_TASK = 3;
-    /** Steps to let a refined prompt run before the repetition check may fire again. */
-    const SUPERVISOR_COOLDOWN_STEPS = 4;
     /** Unusable model replies in a row (no tool call, bad JSON, unknown tool) before the run fails. */
     const MAX_CONSECUTIVE_MISTAKES = 3;
-    /** How many times a final answer can be sent back as unfinished before it's accepted anyway. */
-    const MAX_COMPLETION_REJECTIONS = 2;
+    /**
+     * Repetition backstop (2.8 replaces it in step 4f): each detected repeat adds a hedged nudge
+     * to the transcript; after this many, the run stops (resumable). No model call.
+     */
+    const MAX_LOOP_NUDGES = 3;
+    /** Turns after a nudge before the repetition check may fire again, so the agent gets a real chance to change course. */
+    const LOOP_NUDGE_COOLDOWN_TURNS = 4;
+
+    /** Per-run counters. */
+    type RunState = {
+        turnCount: number;
+        startedAt: number;
+        consecutiveMistakes: number;
+        verifierRejections: number;
+        /** Largest checklist written during the run (the verifier's trigger). */
+        maxChecklistItems: number;
+        /** This run's tool calls, for the repetition check only (the model sees the transcript). */
+        actionLog: PastAction[];
+        loopNudges: number;
+        nudgeCooldown: number;
+    };
+    const newRunState = (): RunState => ({
+        turnCount: 0, startedAt: Date.now(), consecutiveMistakes: 0, verifierRejections: 0,
+        maxChecklistItems: 0, actionLog: [], loopNudges: 0, nudgeCooldown: 0,
+    });
+    let runState: RunState = newRunState();
+    /** How the last run ended, for the notice a Resume adds. */
+    let lastEnd: AgentRunStatus | null = null;
+    let lastError: string | undefined;
 
     function setAgentStopped(v: boolean) {
         agentStopped = v;
@@ -1288,8 +1006,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         }
     }
 
-    /** One entry per tool call (PLAN.md 2.5), in order. `callId` matches the model's tool call; it isn't shown to the model. */
-    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string; callId?: string };
+    /** One entry per tool call (PLAN.md 2.5), in order: the run's action log, read only by the repetition check. */
+    type PastAction = { tool: string; parameters: Record<string, unknown>; explanation: string; result?: string };
 
     /** Strips per-render state (checked/expanded/value/selected text/...) from an element's
      * description so the same physical element still matches itself across renders even as
@@ -1324,16 +1042,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         "clicked", "button", "page", "field", "input", "element", "so", "as", "by", "from",
         "into", "up", "down",
     ]);
-    // How far back to look for repetition — matches the window the supervisor itself sees.
+    // How far back to look for repetition.
     const REPETITION_WINDOW = 15;
     // Tighter window for same-target repeats, which are the noisiest signal.
     const TARGET_REPETITION_WINDOW = 8;
 
-    function findRepetetion(currentAction: PastAction, past_actions: PastAction[]) {
+    function findRepetetion(currentAction: PastAction, actionLog: PastAction[]) {
         function getWords(text: string) {
             return ((text || "").toLowerCase().match(/\b\w+\b/g) || []).filter(w => !REPETITION_STOPWORDS.has(w));
         }
-        const recent = past_actions.slice(-(REPETITION_WINDOW + 1)).filter(a => a !== currentAction);
+        const recent = actionLog.slice(-(REPETITION_WINDOW + 1)).filter(a => a !== currentAction);
         const currentKey = actionTargetKey(currentAction);
         if (currentKey !== null) {
             // A stable target identity is the reliable signal — trust it alone, since mixing
@@ -1408,11 +1126,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
         // An inline `note` on an action goes straight into the notepad, so the agent can
         // record what it saw on this screen without spending a call on write_notes.
-        // It's left out of past actions since the notepad already shows it.
+        // It's left out of the action log since the notepad already shows it.
         const { note: rawNote, ...actionArgs } = p.args;
         const inlineNote = typeof rawNote === "string" ? rawNote.trim() : "";
         let noteFailure: string | undefined;
-        if (inlineNote && toolName !== "write_notes" && toolName !== "read_notes") {
+        if (inlineNote && toolName !== "write_notes") {
             const noteResult = applyNotesCommand({ type: "agent:write_notes", text: inlineNote, mode: "append" });
             if (noteResult.startsWith("failed")) noteFailure = `note not saved: ${noteResult}`;
         }
@@ -1542,349 +1260,304 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         await waitForPageToSettle(actionEndedAt);
         const pageChange = detectPageChange(before, await readPageState());
         if (pageChange) console.log(`[Agent] ${toolName}: ${pageChange}`);
-        return { result: resultText || "done", failed: isFailureResult(actionResult), pageChange };
+        // Labels are renumbered every step, so the result names the element the action hit.
+        const shown = element ? `${resultText || "done"} (element: ${element.length > 150 ? `${element.slice(0, 149)}…` : element})` : resultText || "done";
+        return { result: shown, failed: isFailureResult(actionResult), pageChange };
     }
 
-    async function runAgentWithInstruction(instruction: string, resumeState: AgentRunResumeState = {}): Promise<string> {
+    // ---- Runs: one loop over the conversation's transcript ----
+
+    const clipText = (text: string, max: number) => {
+        const flat = text.trim();
+        return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    };
+
+    /** The task message: the first request as is, a follow-up framed against the conversation above. */
+    function taskMessage(instruction: string): string {
+        const followUp = transcript.messages.some(m => m.role === "user" && (m.kind === "task" || m.kind === "summary"));
+        if (!followUp) return `User task: "${instruction}"`;
+        return [
+            `New message from the user in this conversation: "${instruction}"`,
+            "Read it in light of everything above: it may correct, add to or replace an earlier request (e.g. after \"buy wireless earphones and AAA batteries\" was stopped part-way, \"my bad, I meant wired earphones\" means wired earphones, and still the batteries). Don't redo what is already done unless the message changes it; undo anything it makes wrong. If it is unrelated to earlier requests, just do it.",
+        ].join("\n");
+    }
+
+    /** Chat turns the agent wasn't part of, as one message. */
+    function chatContextMessage(turns: ChatTurn[]): string {
+        const shown = turns.slice(-20).map(t => `${t.role === "user" ? "User" : "Assistant"}: ${clipText(t.content, 1500)}`);
+        return `Earlier in this conversation, outside your runs, the user chatted with the assistant (no browser actions were taken for these):\n${shown.join("\n")}`;
+    }
+
+    /** The notice a Resume adds, by how the run ended. */
+    function resumeNotice(): string {
+        const why = lastEnd === "budget" ? "after using up its step budget"
+            : lastEnd === "stuck" ? "because it seemed stuck repeating the same action; try a different approach"
+            : `because of an error${lastError ? ` (${clipText(lastError, 200)})` : ""}`;
+        return `The run stopped ${why}, and the user pressed Resume. Continue the task from where you left off. Look at the page first: it may have changed, and an interrupted action may or may not have happened.`;
+    }
+
+    /** Starts a run (or a resume): resets the per-run state; the transcript carries over. */
+    function beginRun(replacement?: AgentTranscript): void {
         if (agentRunning) {
             throw new Error("Agent is already running. Stop the current run before starting a new one.");
         }
+        if (replacement !== undefined) {
+            if (!isTranscript(replacement)) throw new Error("Not a valid agent transcript.");
+            transcript = replacement;
+        }
         agentRunning = true;
+        agentStopped = false;
+        agentPaused = false;
         lastOwnTabId = undefined;
         gate.resetForRun();
-        throwIfStopped();
-        let finalAnswer = "";
-        let currentTaskIndex = 0;
-        let plan: AgentTaskPlan | undefined;
-        let startTaskIndex = 0;
-
-        setAgentNotes(resumeState.notes ?? "");
-        showFullNotesNextCall = false;
+        executor.resetCursor();
         pageTextNextCall = "";
-        setObservationMode(DEFAULT_OBSERVATION_MODE);
         screenshotNextCall = false;
+        setObservationMode(DEFAULT_OBSERVATION_MODE);
+        runState = newRunState();
+        // A turn an earlier run left open (Stop, a crash) gets its results first.
+        closeOpenTurn(transcript);
+        // The sidebar shows the conversation's notepad and checklist as the transcript has them.
+        emit("agent:notes", transcript.notes);
+        emit("agent:plan", transcript.checklist);
+        changed();
+    }
 
+    async function run(instruction: string, opts: AgentRunOptions = {}): Promise<AgentRunResult> {
+        beginRun(opts.transcript);
+        return guardedLoop(() => {
+            if (opts.chatContext && opts.chatContext.length > 0) appendUserNote(transcript, "chat", chatContextMessage(opts.chatContext));
+            appendTask(transcript, taskMessage(instruction));
+            changed();
+        });
+    }
+
+    async function resume(opts: { transcript?: AgentTranscript } = {}): Promise<AgentRunResult> {
+        beginRun(opts.transcript);
+        return guardedLoop(() => {
+            // The same request goes on, so its checklist still counts for the verifier.
+            runState.maxChecklistItems = transcript.checklist.length;
+            appendUserNote(transcript, "notice", resumeNotice());
+            changed();
+        });
+    }
+
+    /** Runs the loop; an error ends the run but keeps the transcript, so it can be resumed (PLAN.md 2.7). */
+    async function guardedLoop(prepare: () => void): Promise<AgentRunResult> {
+        let result: AgentRunResult;
         try {
-            agentStopped = false;
-            agentPaused = false;
-            // Pause may be toggled while planning. Wait until resumed before continuing.
-            while (true) {
-                try {
-                    if (resumeState.plan) {
-                        plan = resumeState.plan;
-                    } else {
-                        plan = await buildTaskPlan(instruction);
-                        // The plan lives in the notepad as a checklist, so it survives Stop and
-                        // follow-ups: the next run (and the planner) can see what's still open.
-                        if (plan.tasks.length > 1) {
-                            writePlanToNotes(plan.tasks);
-                        }
-                    }
-                    break;
-                } catch (error) {
-                    if (error instanceof AgentPausedError) {
-                        if (await waitIfPaused()) {
-                            return finalAnswer;
-                        }
-                        continue;
-                    }
-                    throw error;
-                }
-            }
-
-            const tasks = plan.tasks;
-            const requestedStartIndex = resumeState.startTaskIndex ?? 0;
-            startTaskIndex = Math.min(Math.max(requestedStartIndex, 0), tasks.length - 1);
-            currentTaskIndex = startTaskIndex;
-
-            if (startTaskIndex > 0) {
-                console.log(`Resuming agent from macro task ${startTaskIndex + 1}/${tasks.length}.`);
-            }
-
-            for (let taskIndex = startTaskIndex; taskIndex < tasks.length; taskIndex += 1) {
-                currentTaskIndex = taskIndex;
-                let currentTask = tasks[taskIndex];
-        
-                past_actions = [];
-                executor.resetCursor();
-                let overridePrompt: string | null = null;
-                /** Model turns finished on this task (see MAX_TURNS_PER_TASK). */
-                let turnCount = 0;
-                let supervisorInterventions = 0;
-                let completionRejections = 0;
-                // Steps left before the repetition check may call the supervisor again. Set
-                // after an intervention so the refined prompt gets a real chance to work
-                // instead of being re-judged (and re-triggering) on the very next step.
-                let supervisorCooldown = 0;
-                let taskStartTime = Date.now();
-                let budgetExtensions = 0;
-                let lastScreenshot: string | undefined;
-                let consecutiveMistakes = 0;
-
-                while (true) {
-                    try {
-                        // Check stop flag
-                        if (agentStopped) break;
-
-                        // Wait if paused (returns true if stopped while paused)
-                        if (await waitIfPaused()) break;
-
-                        if (turnCount >= MAX_TURNS_PER_TASK || Date.now() - taskStartTime > MAX_TASK_DURATION_MS) {
-                            console.error(`Agent exceeded step/time budget for task: "${currentTask}"`);
-                            // Before giving up, ask the supervisor whether the agent is still progressing.
-                            const progress = budgetExtensions < MAX_BUDGET_EXTENSIONS_PER_TASK
-                                ? await checkProgress(instruction, plan, currentTaskIndex, await screenshotForReview(lastScreenshot))
-                                : null;
-                            if (progress?.progressing) {
-                                budgetExtensions++;
-                                console.log(`Supervisor says the agent is progressing; extending budget (${budgetExtensions}/${MAX_BUDGET_EXTENSIONS_PER_TASK}): ${progress.reason ?? ""}`);
-                                turnCount = 0;
-                                taskStartTime = Date.now();
-                            } else {
-                                const why = progress?.reason ? ` ${progress.reason}` : "";
-                                emit("agent:warn", `Agent stopped after too many steps because it doesn't seem to be making progress.${why} Task: "${currentTask}"`);
-                                return finalAnswer;
-                            }
-                        }
-
-                        let promptToUse = overridePrompt || currentTask;
-
-                        throwIfStopped();
-
-                        // DOM mode sends a text snapshot; a screenshot only in visual mode or when the agent asked for one.
-                        const wantsImage = TARGETING_MODE !== "labels" || observationMode === "visual" || screenshotNextCall;
-                        const observe = wantsImage ? takeScreenshot : takeDomSnapshot;
-                        let screenshotResult = await observe();
-                        if (!screenshotResult) {
-                            // Give the webview one more chance — wait an extra second and retry once.
-                            console.warn("Failed to observe the page, waiting 2s before one final retry...");
-                            await sleepInterruptible(2000, 100);
-                            screenshotResult = await observe();
-                        }
-                        if (!screenshotResult) {
-                            console.error("Failed to observe the page after all retries. Aborting agent loop.");
-                            throw new Error("Failed to observe the page after all retries.");
-                        }
-                        const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote, domText } = screenshotResult;
-                        lastScreenshot = screenshot || undefined;
-
-                        throwIfStopped();
-
-                        const activeSurface = await getAgentSurface();
-                        const currentUrl = activeSurface?.kind === "webview"
-                            ? activeSurface.wc.getURL()
-                            : undefined;
-                        const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
-                        trackOwnTab(openTabs);
-                        const scrollPosition = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
-                        // Watch the page from the observation on, so the batch's page-change check
-                        // (batch.ts) compares against a page whose backlog of changes was already counted.
-                        if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
-                        const response = await GetAction(promptToUse, screenshot, currentUrl, openTabs, TARGETING_MODE === "labels" ? elements : undefined, scrollPosition, promptToUse !== instruction ? instruction : undefined, screenNote, domText);
-                        showFullNotesNextCall = false;
-                        pageTextNextCall = "";
-                        screenshotNextCall = false;
-                        throwIfStopped();
-                        if (!response) {
-                            throw new Error("Agent action endpoint returned no response.");
-                        }
-                        turnCount++;
-
-                        // All of the reply's tool calls, in order (PLAN.md 2.5), each read against
-                        // this turn's observation. No call at all is a model mistake like a bad one.
-                        const ctx = { elements, winW, winH, ssW, ssH };
-                        const turnCalls: TurnCall[] = response.toolCalls.length > 0
-                            ? response.toolCalls.map(raw => ({ id: raw.id, parsed: TOOL_REGISTRY.parseCall(raw, response.reply, ctx) }))
-                            : [{ id: "call_0", parsed: TOOL_REGISTRY.parseCall(null, response.reply, ctx) }];
-                        console.log(`Agent selected ${turnCalls.length === 1 ? "tool" : `${turnCalls.length} tools`}:`, response.toolCalls.map(c => `${c.name} ${c.arguments}`).join(" | ") || "(none)");
-
-                        // Model mistakes (no tool call, malformed or invalid arguments, unknown tool, bad
-                        // coordinates) are fed back as results so it can correct itself (PLAN.md 2.7, 3.3).
-                        // Only a run of turns that start with one ends the run.
-                        const first = turnCalls[0].parsed;
-                        if (first.status === "mistake") {
-                            consecutiveMistakes++;
-                            console.warn(`[Agent] Bad reply ${consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${first.message}`);
-                            if (consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
-                                throw new Error(`The agent model sent ${consecutiveMistakes} unusable replies in a row (last: ${first.message})`);
-                            }
-                        } else {
-                            consecutiveMistakes = 0;
-                        }
-
-                        // Run the calls under the batch rules (batch.ts): stop after a failure or a page
-                        // change; every action passes the approval gate on its own (executor).
-                        // One past-actions entry per call, in order, recorded as each call finishes (so a
-                        // Pause mid-batch keeps them): what ran with its result, and what wasn't run with
-                        // the reason, so the model sees what happened. The call id is kept for the native
-                        // transcript (PLAN.md 2.1).
-                        const recorded = new Map<number, PastAction>();
-                        let lastPageAction: PastAction | undefined;
-                        const batch = await runBatch(turnCalls, {
-                            classify: classifyTurnCall,
-                            name: c => turnCallToolName(c) ?? "an invalid call",
-                            run: (c, index) => runTurnCall(c, (action, isPageAction) => {
-                                recorded.set(index, action);
-                                if (isPageAction) lastPageAction = action;
-                            }),
-                            onEntry: entry => {
-                                if (entry.status === "end") return;
-                                const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
-                                action.callId = entry.call.id; // The same object: the loop check looks for it by identity.
-                                past_actions.push(action);
-                            },
-                        });
-                        throwIfStopped();
-                        if (batch.failed || batch.pageChange) {
-                            const skipped = batch.entries.filter(e => e.status === "not_run").length;
-                            if (skipped > 0) console.log(`[Agent] Batch stopped (${batch.pageChange ?? "a call failed"}); ${skipped} call(s) not run.`);
-                        }
-
-                        if (batch.end) {
-                            const endCall = batch.end.call.parsed;
-                            if (endCall.status !== "ok" || endCall.call.kind !== "end") throw new Error("unreachable: the batch's end call is a valid end tool");
-                            const cmd = endCall.call.command;
-                            if (cmd.type === "agent:final_answer") {
-                                console.log("Agent final answer:", cmd.text);
-                                const answer = humanizeFinalAnswer(cmd.text || "");
-                                const isLastTask = taskIndex === tasks.length - 1;
-
-                                // Before finishing the whole run, check the answer covers the whole
-                                // request — not just the latest message or the current step.
-                                if (isLastTask && completionRejections < MAX_COMPLETION_REJECTIONS) {
-                                    const check = await checkCompletion(instruction, answer);
-                                    if (check && !check.complete) {
-                                        completionRejections++;
-                                        const remaining = check.remaining?.trim() || "part of the request";
-                                        console.log(`[Agent] Final answer rejected (${completionRejections}/${MAX_COMPLETION_REJECTIONS}); remaining: ${remaining}`);
-                                        applyNotesCommand({ type: "agent:write_notes", mode: "append", text: `NOT DONE YET — still to do: ${remaining}` });
-                                        past_actions.push({
-                                            tool: "final_answer",
-                                            parameters: {},
-                                            explanation: "Tried to finish.",
-                                            result: `rejected: the request isn't fully done. Still to do: ${remaining}. Continue with that, then give the final answer.`,
-                                            callId: batch.end.call.id,
-                                        });
-                                        emit("agent:action", `Not finished yet — still to do: ${remaining}`);
-                                        // The rest may belong to the whole request rather than this step.
-                                        if (tasks.length > 1) overridePrompt = `Finish the overall request. Still to do: ${remaining}`;
-                                        continue;
-                                    }
-                                }
-
-                                finalAnswer = answer;
-                                // Tick the step off in the notepad's plan checklist.
-                                if (tasks.length > 1) {
-                                    const box = `[ ] ${taskIndex + 1}. `;
-                                    const done = `Step ${taskIndex + 1} done: ${answer.replace(/\s+/g, " ").slice(0, 160)}`;
-                                    // Only in this run's plan, the last PLAN block (an earlier request may have left its own).
-                                    const planStart = agentNotes.lastIndexOf("PLAN (");
-                                    const boxAt = planStart === -1 ? -1 : agentNotes.indexOf(box, planStart);
-                                    if (boxAt !== -1) {
-                                        setAgentNotes(`${agentNotes.slice(0, boxAt)}[x] ${taskIndex + 1}. ${agentNotes.slice(boxAt + box.length)}\n${done}`);
-                                    } else {
-                                        applyNotesCommand({ type: "agent:write_notes", mode: "append", text: done });
-                                    }
-                                }
-                                if (isLastTask) {
-                                    return finalAnswer; // If this is the last task, we can finish immediately without waiting for the next loop iteration.
-                                }
-                                break; // Otherwise, break to move on to the next task (if any).
-                            }
-                            console.log("Agent warning:", cmd.message);
-                            emit("agent:warn", cmd.message || "Agent returned a warning.");
-                            return finalAnswer;
-                        }
-
-                        // Loop check, once per turn, on the last page action that ran (meta tools and
-                        // skipped calls don't count). The page has already settled after it.
-                        if (!lastPageAction) continue;
-                        const pushedAction: PastAction = lastPageAction;
-                        if (supervisorCooldown > 0) {
-                            // Give the last intervention's refined prompt a real run before
-                            // judging repetition again — otherwise reverting to currentTask
-                            // (which may be what pointed the agent at the stuck element in the
-                            // first place) re-triggers the supervisor on the very next step.
-                            supervisorCooldown--;
-                            if (supervisorCooldown === 0) overridePrompt = null;
-                        } else {
-                            overridePrompt = null; // Clear it so it only applies while the cooldown lasts.
-                            let repetitionCount = findRepetetion(pushedAction, past_actions);
-                            if (repetitionCount > 2) {
-                                throwIfStopped();
-                                console.log("______________________________")
-                                console.log(`Agent has executed the same action ${repetitionCount} times:`, pushedAction.parameters);
-                                if (!(await jevSeesStuckLoop(instruction, currentTask, pushedAction))) {
-                                    throwIfStopped();
-                                    console.log("Repetition judged to be progress; skipping supervisor.");
-                                    continue;
-                                }
-                                throwIfStopped();
-                                const supervisorResponse = await runSupervisor(instruction, plan, currentTaskIndex, await screenshotForReview(screenshot || undefined));
-                                applyNotesEdits(supervisorResponse?.notes_edits, "supervisor");
-                                if (supervisorResponse?.abnormal_repetition) {
-                                    console.log("Supervisor detected abnormal repetition.");
-                                    supervisorInterventions++;
-                                    emit("agent:supervisor", {
-                                        count: supervisorInterventions,
-                                        limit: MAX_SUPERVISOR_INTERVENTIONS_PER_TASK,
-                                        task: currentTask,
-                                        refinedPrompt: supervisorResponse.refined_prompt ?? null,
-                                    });
-                                    if (supervisorInterventions > MAX_SUPERVISOR_INTERVENTIONS_PER_TASK) {
-                                        console.error(`Agent stuck: supervisor intervened ${supervisorInterventions} times without resolving repetition on task: "${currentTask}"`);
-                                        emit("agent:warn", `Agent appears stuck and could not complete task: "${currentTask}"`);
-                                        return finalAnswer;
-                                    }
-                                    supervisorCooldown = SUPERVISOR_COOLDOWN_STEPS;
-                                    if (supervisorResponse.refined_prompt) {
-                                        console.log("Supervisor provided a refined prompt: ", supervisorResponse.refined_prompt);
-                                        overridePrompt = supervisorResponse.refined_prompt;
-                                    }
-                                }
-                            }
-                        }
-                    } catch (error) {
-                        if (error instanceof AgentPausedError) {
-                            if (await waitIfPaused()) break;
-                            continue;
-                        }
-                        throw error;
-                    }
-                }
-            }
-            return finalAnswer;
+            prepare();
+            result = await runLoop();
         } catch (error) {
             if (error instanceof AgentStoppedError) {
                 console.log("[Agent] Stopped by user.");
-                return finalAnswer;
-            }
-            if (error instanceof AgentPausedError) {
-                // If pause escaped this frame, block until resumed/stopped and then return current state.
+                result = { answer: "", status: "stopped", resumable: false };
+            } else if (error instanceof AgentPausedError) {
+                // Pause escaped the loop: block until resumed or stopped.
                 await waitIfPaused();
-                return finalAnswer;
+                result = { answer: "", status: "stopped", resumable: false };
+            } else {
+                const message = error instanceof AgentTabClosedError ? "the agent's tab was closed"
+                    : error instanceof Error ? error.message : String(error ?? "Unknown agent error");
+                console.error("[Agent] Run failed:", error);
+                result = { answer: "", status: "failed", error: message, resumable: true };
             }
-            if (error instanceof AgentRunError || error instanceof AgentTabClosedError) {
-                throw error;
-            }
-
-            const message = error instanceof Error ? error.message : String(error ?? "Unknown agent error");
-            throw new AgentRunError(message, {
-                instruction,
-                plan: plan ?? resumeState.plan ?? { complexity: "unknown", tasks: [instruction] },
-                resumeTaskIndex: currentTaskIndex,
-                notes: agentNotes,
-                cause: error,
-            });
         } finally {
+            // A turn cut short (error, Stop) gets its results: "interrupted" for the call that was running.
+            if (closeOpenTurn(transcript) > 0) changed();
             agentStopped = false;
             agentPaused = false;
             agentRunning = false;
         }
+        lastEnd = result.status;
+        lastError = result.error;
+        return result;
+    }
+
+    async function runLoop(): Promise<AgentRunResult> {
+        const stopped = (): AgentRunResult => ({ answer: "", status: "stopped", resumable: false });
+        const state = runState;
+        while (true) {
+            try {
+                if (agentStopped) return stopped();
+                if (await waitIfPaused()) return stopped();
+
+                if (state.turnCount >= MAX_TURNS_PER_TASK || Date.now() - state.startedAt > MAX_TASK_DURATION_MS) {
+                    console.error(`[Agent] Step/time budget used up after ${state.turnCount} turns.`);
+                    emit("agent:warn", `The agent stopped after ${state.turnCount} steps without finishing. Press Resume to let it continue.`);
+                    return { answer: "", status: "budget", resumable: true };
+                }
+                throwIfStopped();
+                await compactIfLong();
+
+                // DOM mode sends a text snapshot; a screenshot only in visual mode or when the agent asked for one.
+                const wantsImage = TARGETING_MODE !== "labels" || observationMode === "visual" || screenshotNextCall;
+                const observe = wantsImage ? takeScreenshot : takeDomSnapshot;
+                let screenshotResult = await observe();
+                if (!screenshotResult) {
+                    // Give the webview one more chance — wait an extra second and retry once.
+                    console.warn("Failed to observe the page, waiting 2s before one final retry...");
+                    await sleepInterruptible(2000, 100);
+                    screenshotResult = await observe();
+                }
+                if (!screenshotResult) {
+                    throw new Error("Failed to observe the page after all retries.");
+                }
+                const { base64: screenshot, w: ssW, h: ssH, winW, winH, elements, note: screenNote, domText } = screenshotResult;
+                throwIfStopped();
+
+                const activeSurface = await getAgentSurface();
+                const currentUrl = activeSurface?.kind === "webview" ? activeSurface.wc.getURL() : undefined;
+                const openTabs = await tabs.listTabs().catch(() => [] as AgentTabInfo[]);
+                trackOwnTab(openTabs);
+                const scrollPosition = activeSurface?.kind === "webview" ? await getScrollPosition(activeSurface.wc) : undefined;
+                // Watch the page from the observation on, so the batch's page-change check
+                // (batch.ts) compares against a page whose backlog of changes was already counted.
+                if (activeSurface?.kind === "webview" && !activeSurface.wc.isDestroyed()) armPageActivity(activeSurface.wc);
+
+                appendObservation(transcript, observationText({
+                    currentUrl, hasImage: !!screenshot, screenNote, scrollPosition, openTabs,
+                    elements: TARGETING_MODE === "labels" ? elements : undefined, domText,
+                }), observationPlaceholder(currentUrl), screenshot || undefined);
+                changed();
+
+                const response = await callModel();
+                pageTextNextCall = "";
+                screenshotNextCall = false;
+                throwIfStopped();
+                state.turnCount++;
+
+                const toolCalls = uniqueCallIds(transcript, response.toolCalls);
+                appendAssistant(transcript, response.reply || (toolCalls.length > 0 ? "" : "(empty reply)"), toolCalls, response.reasoningDetails);
+                changed();
+
+                // All of the reply's tool calls, in order (PLAN.md 2.5), each read against
+                // this turn's observation. No call at all is a model mistake like a bad one.
+                const ctx = { elements, winW, winH, ssW, ssH };
+                const turnCalls: TurnCall[] = toolCalls.length > 0
+                    ? toolCalls.map(raw => ({ id: raw.id, parsed: TOOL_REGISTRY.parseCall(raw, response.reply, ctx) }))
+                    : [{ id: "", parsed: TOOL_REGISTRY.parseCall(null, response.reply, ctx) }];
+                console.log(`Agent selected ${turnCalls.length === 1 ? "tool" : `${turnCalls.length} tools`}:`, toolCalls.map(c => `${c.name} ${c.arguments}`).join(" | ") || "(none)");
+
+                // Model mistakes (no tool call, malformed or invalid arguments, unknown tool, bad
+                // coordinates) are fed back as results so it can correct itself (PLAN.md 2.7, 3.3).
+                // Only a run of turns that start with one ends the run.
+                const first = turnCalls[0].parsed;
+                if (first.status === "mistake") {
+                    state.consecutiveMistakes++;
+                    console.warn(`[Agent] Bad reply ${state.consecutiveMistakes}/${MAX_CONSECUTIVE_MISTAKES}: ${first.message}`);
+                } else {
+                    state.consecutiveMistakes = 0;
+                }
+
+                // Run the calls under the batch rules (batch.ts): stop after a failure or a page
+                // change; every action passes the approval gate on its own (executor). Each call's
+                // result goes into the transcript as soon as it is decided (a native `tool` message
+                // with its call id), so a Pause or an error mid-batch keeps what already happened.
+                const recorded = new Map<number, PastAction>();
+                let lastPageAction: PastAction | undefined;
+                const batch = await runBatch(turnCalls, {
+                    classify: classifyTurnCall,
+                    name: c => turnCallToolName(c) ?? "an invalid call",
+                    run: (c, index) => {
+                        if (c.id) {
+                            transcript.runningCallId = c.id;
+                            changed();
+                        }
+                        return runTurnCall(c, (action, isPageAction) => {
+                            recorded.set(index, action);
+                            if (isPageAction) lastPageAction = action;
+                        });
+                    },
+                    onEntry: entry => {
+                        if (entry.status === "end") return;
+                        const action = recorded.get(entry.index) ?? notRunAction(entry.call, entry.result);
+                        state.actionLog.push(action); // The same object: the loop check looks for it by identity.
+                        if (entry.call.id) appendToolResult(transcript, entry.call.id, turnCallToolName(entry.call) ?? "unknown", entry.result);
+                        else appendUserNote(transcript, "notice", entry.result); // No tool call to answer.
+                        changed();
+                    },
+                });
+                throwIfStopped();
+                if (batch.failed || batch.pageChange) {
+                    const skipped = batch.entries.filter(e => e.status === "not_run").length;
+                    if (skipped > 0) console.log(`[Agent] Batch stopped (${batch.pageChange ?? "a call failed"}); ${skipped} call(s) not run.`);
+                }
+                if (state.consecutiveMistakes >= MAX_CONSECUTIVE_MISTAKES) {
+                    throw new Error(`The agent model sent ${state.consecutiveMistakes} unusable replies in a row (last: ${first.status === "mistake" ? first.message : "?"})`);
+                }
+
+                if (batch.end) {
+                    const endCall = batch.end.call.parsed;
+                    if (endCall.status !== "ok" || endCall.call.kind !== "end") throw new Error("unreachable: the batch's end call is a valid end tool");
+                    const endId = batch.end.call.id;
+                    const cmd = endCall.call.command;
+                    if (cmd.type === "agent:final_answer") {
+                        console.log("Agent final answer:", cmd.text);
+                        const answer = humanizeFinalAnswer(cmd.text || "");
+                        // Long or risky runs get their answer checked against the whole request (verifier.ts).
+                        if (state.verifierRejections < MAX_VERIFIER_REJECTIONS
+                            && shouldVerify({ maxChecklistItems: state.maxChecklistItems, gateFired: gate.firedThisRun() })) {
+                            const verdict = await verifyAnswer(answer);
+                            if (verdict && !verdict.done) {
+                                state.verifierRejections++;
+                                const remaining = verdict.missing?.trim() || "part of the request";
+                                console.log(`[Agent] Final answer rejected (${state.verifierRejections}/${MAX_VERIFIER_REJECTIONS}); remaining: ${remaining}`);
+                                appendToolResult(transcript, endId, "final_answer", `rejected: a check found the request isn't fully done yet. Still to do: ${remaining}. Continue with that (if it truly can't be done, explain why in your final answer), then call final_answer again.`);
+                                changed();
+                                emit("agent:action", `Not finished yet — still to do: ${remaining}`);
+                                continue;
+                            }
+                        }
+                        appendToolResult(transcript, endId, "final_answer", "your answer was shown to the user; this request is finished");
+                        changed();
+                        return { answer, status: "done", resumable: false };
+                    }
+                    console.log("Agent warning:", cmd.message);
+                    appendToolResult(transcript, endId, "warn", "your warning was shown to the user; the run ended");
+                    changed();
+                    emit("agent:warn", cmd.message || "Agent returned a warning.");
+                    return { answer: "", status: "warned", resumable: false };
+                }
+
+                // Repetition backstop, once per turn, on the last page action that ran (meta tools and
+                // skipped calls don't count). The page has already settled after it.
+                if (!lastPageAction) continue;
+                if (state.nudgeCooldown > 0) {
+                    state.nudgeCooldown--;
+                    continue;
+                }
+                const repeated: PastAction = lastPageAction;
+                const repetitionCount = findRepetetion(repeated, state.actionLog);
+                if (repetitionCount > 2) {
+                    state.loopNudges++;
+                    console.log(`[Agent] Same action ${repetitionCount + 1} times (nudge ${state.loopNudges}/${MAX_LOOP_NUDGES}):`, repeated.tool, repeated.parameters);
+                    if (state.loopNudges > MAX_LOOP_NUDGES) {
+                        emit("agent:warn", "The agent seems stuck: it kept repeating the same action. Press Resume to let it try again, or send a message telling it what to do differently.");
+                        return { answer: "", status: "stuck", resumable: true };
+                    }
+                    const target = typeof repeated.parameters.element === "string" ? ` on ${clipText(repeated.parameters.element, 100)}` : "";
+                    appendUserNote(transcript, "notice", `Your last actions seem to repeat the same thing (${repeated.tool}${target}, ${repetitionCount + 1} times). If it isn't having the effect you want, try something different: another element, the keyboard, navigating directly, or view "screenshot_once" to see what is going on.`);
+                    changed();
+                    emit("agent:action", "Noticed repeated actions; trying a different approach.");
+                    state.nudgeCooldown = LOOP_NUDGE_COOLDOWN_TURNS;
+                }
+            } catch (error) {
+                if (error instanceof AgentPausedError) {
+                    // The turn in progress gets its results; the next turn starts from a fresh look at the page.
+                    if (closeOpenTurn(transcript) > 0) changed();
+                    if (await waitIfPaused()) return stopped();
+                    continue;
+                }
+                throw error;
+            }
+        }
     }
 
     return {
-        run: runAgentWithInstruction,
+        run,
+        resume,
+        getTranscript: () => transcript,
         setStopped: setAgentStopped,
         setPaused: setAgentPaused,
         isStopped: isAgentStopped,
