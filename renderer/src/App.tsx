@@ -18,6 +18,7 @@ import HistoryPage, { type HistoryEntry } from "./pages/HistoryPage";
 import CookiesPage from "./pages/CookiesPage";
 import ContextMenu, { type ContextMenuState, type MenuItem } from "./components/ContextMenu";
 import DevToolsPanel, { type DevToolsRequest } from "./components/DevToolsPanel";
+import { focusUiElement, OverlayPortal, useUiBlur } from "./lib/overlay";
 import { formatDisplayUrl, hostnameOf, looksLikeUrl, searchEngineLabel, searchEngineName, setSearchEngine, siteOf, toNavigableUrl, webSearchUrl } from "./lib/url";
 import SettingsPage from "./pages/SettingsPage";
 import { ApprovalCard, TakeoverCard } from "./components/ApprovalCard";
@@ -196,8 +197,9 @@ function parseSearchRoute(value: unknown): SearchRoute | null {
 }
 
 /**
- * Closes a popover on an outside press or when the window loses focus. Clicks
- * into a page view never reach this document, but they do blur the window.
+ * Closes a popover on an outside press or when keyboard focus leaves the UI. Clicks into a
+ * page view never reach this document, but they do take focus from it. (The popover itself
+ * renders in an overlay, so presses inside it don't reach this document either.)
  */
 function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, onClose: () => void) {
   const onCloseRef = useRef(onClose);
@@ -209,14 +211,10 @@ function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, onClose: 
     const onPointerDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onCloseRef.current();
     };
-    const onBlur = () => onCloseRef.current();
     document.addEventListener("mousedown", onPointerDown, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown, true);
-      window.removeEventListener("blur", onBlur);
-    };
+    return () => document.removeEventListener("mousedown", onPointerDown, true);
   }, [open, ref]);
+  useUiBlur(open, () => onCloseRef.current());
 }
 
 function App() {
@@ -606,6 +604,14 @@ function App() {
         case "mouse":
           setMousePos({ x: Math.round(event.x), y: Math.round(event.y) });
           break;
+        case "page-focus": {
+          // Like clicking a <webview> used to: the UI's focused element lets go, so it
+          // doesn't take focus back when the window does.
+          const el = document.activeElement as HTMLElement | null;
+          if (el === addressInputRef.current) leaveAddressBar();
+          if (el && el !== document.body) el.blur();
+          break;
+        }
       }
     };
   });
@@ -1473,15 +1479,32 @@ function App() {
     return !activeTab || isNewTabUrl(activeTab.url) ? "" : activeTab.url;
   }
 
+  /** Editing in the omnibox ends (focus moved elsewhere in the UI, or into a page). */
+  function leaveAddressBar() {
+    if (!addressBarFocusedRef.current) return;
+    addressBarFocusedRef.current = false;
+    setAddressFocused(false);
+    setSuggestions([]);
+    setSelectedSuggestion(-1);
+    setGhostSuffix("");
+    // Leaving the omnibox throws away an unsubmitted edit instead of navigating to it.
+    if (skipRevertOnBlurRef.current) {
+      skipRevertOnBlurRef.current = false;
+      return;
+    }
+    setAddressBarValue(activeTabAddress());
+  }
+
   function focusAddressBar(selectAll: boolean) {
     const input = addressInputRef.current;
     if (!input) return;
-    if (document.activeElement === input) {
+    if (document.activeElement === input && document.hasFocus()) {
       if (selectAll) input.select();
       return;
     }
     selectAllOnFocusRef.current = selectAll;
-    input.focus();
+    // The keyboard may be in a page view: main gives it to the UI first.
+    focusUiElement(input);
   }
 
   // Selection has to be applied after React swaps the elided display URL for
@@ -1797,7 +1820,7 @@ function App() {
     if (!activeTab || isInternalUrl(activeTab.url)) return;
     setShowFindBar(true);
     window.requestAnimationFrame(() => {
-      findInputRef.current?.focus();
+      focusUiElement(findInputRef.current);
       findInputRef.current?.select();
     });
   }
@@ -2123,11 +2146,13 @@ function App() {
     <div className={`app-container dark${IS_INCOGNITO ? " incognito" : ""}`}>
       {/* Agent click cursor flash */}
       {agentCursor && (
-        <img
-          src={cursorIcon}
-          className="agent-cursor-indicator"
-          style={{ left: agentCursor.x, top: agentCursor.y }}
-        />
+        <OverlayPortal slot="agent-cursor" margin={0}>
+          <img
+            src={cursorIcon}
+            className="agent-cursor-indicator"
+            style={{ left: agentCursor.x, top: agentCursor.y }}
+          />
+        </OverlayPortal>
       )}
       {/* Mouse Coordinate Display */}
       {showMouseCoords && (
@@ -2141,13 +2166,21 @@ function App() {
       )}
       {/* Captures mouse events during resizing / tab dragging */}
       {(isResizingSidebar || isResizingDevtools || draggingTab) && (
-        <div
-          className="interaction-shield"
-          style={{ cursor: draggingTab ? "default" : "col-resize" }}
-        />
+        // Over the pages too (an overlay), so a drag across a page keeps reaching the UI.
+        <OverlayPortal slot="shield" margin={0} forwardMouse>
+          <div
+            className="interaction-shield"
+            style={{ cursor: draggingTab ? "default" : "col-resize" }}
+          />
+        </OverlayPortal>
       )}
 
-      {contextMenu && <ContextMenu key={`${contextMenu.x},${contextMenu.y}`} menu={contextMenu} onClose={() => setContextMenu(null)} />}
+      {contextMenu && (
+        // Its backdrop covers the window, so the overlay does too: a click anywhere closes it.
+        <OverlayPortal slot="context-menu" margin={0} autoFocus>
+          <ContextMenu key={`${contextMenu.x},${contextMenu.y}`} menu={contextMenu} onClose={() => setContextMenu(null)} />
+        </OverlayPortal>
+      )}
 
       {/* Tab Bar */}
       <div
@@ -2319,6 +2352,7 @@ function App() {
             )}
 
             {siteInfo && activeTabForUi && (
+              <OverlayPortal slot="site-info" margin={{ top: 8, right: 42, bottom: 58, left: 42 }}>
               <div className="popover site-info-popover" role="dialog">
                 <div className="popover-title">{hostnameOf(activeTabForUi.url)}</div>
                 <div className="site-info-row">
@@ -2389,6 +2423,7 @@ function App() {
                   </button>
                 </div>
               </div>
+              </OverlayPortal>
             )}
           </div>
 
@@ -2420,18 +2455,12 @@ function App() {
                 setAddressFocused(true);
                 typedAddressRef.current = AddressBarValue;
               }}
-              onBlur={() => {
-                addressBarFocusedRef.current = false;
-                setAddressFocused(false);
-                setSuggestions([]);
-                setSelectedSuggestion(-1);
-                setGhostSuffix("");
-                // Leaving the omnibox throws away an unsubmitted edit instead of navigating to it.
-                if (skipRevertOnBlurRef.current) {
-                  skipRevertOnBlurRef.current = false;
-                  return;
-                }
-                setAddressBarValue(activeTabAddress());
+              onBlur={(e) => {
+                // The window lost focus with the omnibox still focused: to an overlay (a
+                // suggestion click), another app, or a page. Only a page ends editing, and that
+                // arrives as tabs:event "page-focus" (leaveAddressBar).
+                if (document.activeElement === e.currentTarget) return;
+                leaveAddressBar();
               }}
               onKeyDown={handleAddressKeyDown}
             />
@@ -2452,6 +2481,7 @@ function App() {
           )}
 
           {zoomBubble && activeIsWeb && (
+            <OverlayPortal slot="zoom-bubble" margin={{ top: 8, right: 42, bottom: 58, left: 42 }}>
             <div
               className="popover zoom-bubble"
               key={zoomBubble.pinned ? "pinned" : "auto"}
@@ -2472,10 +2502,12 @@ function App() {
                 Reset
               </button>
             </div>
+            </OverlayPortal>
           )}
           </div>
 
           {showSuggestions && (
+            <OverlayPortal slot="omnibox" margin={{ top: 0, right: 34, bottom: 50, left: 34 }}>
             <div className="omnibox-suggestions" role="listbox" onMouseDown={(e) => e.preventDefault()}>
               {suggestions.map((s, i) => (
                 <div
@@ -2494,6 +2526,7 @@ function App() {
                 </div>
               ))}
             </div>
+            </OverlayPortal>
           )}
         </div>
 
@@ -2526,6 +2559,7 @@ function App() {
               <span className="material-symbols-outlined">more_vert</span>
             </button>
             {appMenuOpen && (
+              <OverlayPortal slot="app-menu" margin={{ top: 8, right: 42, bottom: 58, left: 42 }}>
               <div className="popover app-menu" role="menu">
                 {(
                   [
@@ -2573,6 +2607,7 @@ function App() {
                   </button>
                 ))}
               </div>
+              </OverlayPortal>
             )}
           </div>
         </div>
@@ -2683,6 +2718,7 @@ function App() {
         )}
 
         {showFindBar && (
+          <OverlayPortal slot="find" margin={{ top: 16, right: 26, bottom: 34, left: 26 }} focusable>
           <div className="find-bar">
             <input
               ref={findInputRef}
@@ -2719,14 +2755,21 @@ function App() {
               <span className="material-symbols-outlined">close</span>
             </button>
           </div>
+          </OverlayPortal>
         )}
 
         {/* Chrome's link-hover status bubble */}
-        <div className={`status-bubble${hoverUrl && activeIsWeb ? " visible" : ""}`} aria-hidden="true">
-          {hoverUrl}
-        </div>
+        {/* Mounted only while shown: an overlay takes clicks even where it's transparent. */}
+        {hoverUrl && activeIsWeb && (
+          <OverlayPortal slot="status" margin={0}>
+            <div className="status-bubble visible" aria-hidden="true">
+              {hoverUrl}
+            </div>
+          </OverlayPortal>
+        )}
 
         {downloads.length > 0 && (
+          <OverlayPortal slot="downloads" margin={34}>
           <div className="download-toast-list">
             {downloads.map((d) => (
               <div
@@ -2766,6 +2809,7 @@ function App() {
               </div>
             ))}
           </div>
+          </OverlayPortal>
         )}
         </div>
 

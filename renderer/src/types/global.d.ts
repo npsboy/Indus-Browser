@@ -99,7 +99,8 @@ declare global {
     | { type: "found"; tabId: string; activeMatch: number; matches: number }
     | { type: "zoom-bubble"; tabId: string }
     | { type: "devtools-closed"; tabId: string }
-    | { type: "mouse"; tabId: string; x: number; y: number };
+    | { type: "mouse"; tabId: string; x: number; y: number }
+    | { type: "page-focus"; tabId: string };
   type TabsApi = {
     init: (legacyTabs: unknown) => TabsState;
     onState: (callback: (state: TabsState) => void) => (() => void);

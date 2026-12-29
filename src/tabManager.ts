@@ -22,7 +22,7 @@ import { WebContentsView, type BrowserWindow } from "electron";
 import { promises as fsp, readFileSync } from "fs";
 import path from "path";
 import type { AgentTabBridge, AgentTabInfo, AgentTabSurface } from "./agent/agent";
-import { registerView } from "./pageRegistry";
+import { registerView, tabIdOfView } from "./pageRegistry";
 import {
     activateTab, commitTabUrl, defaultTabs, insertTab, isInternalUrl, isNewTabUrl, layoutPageViews, makeTab, navigateTab,
     NEW_TAB_URL, normalizeTabs, pickAgentTab, pushClosed, removeOtherTabs, removeTab, reorderTabs, restoreTab, stepTabHistory,
@@ -65,7 +65,9 @@ export type TabEvent =
     | { type: "found"; tabId: string; activeMatch: number; matches: number }
     | { type: "zoom-bubble"; tabId: string }
     | { type: "devtools-closed"; tabId: string }
-    | { type: "mouse"; tabId: string; x: number; y: number };
+    | { type: "mouse"; tabId: string; x: number; y: number }
+    /** A page took keyboard focus (the UI drops its own focused element, as when a <webview> was clicked). */
+    | { type: "page-focus"; tabId: string };
 
 /** The parts of Electron's ContextMenuParams the UI's menu uses. x/y are page (view) coordinates. */
 export type PageContextMenuParams = {
@@ -156,6 +158,11 @@ export class TabManager {
     /** The page area's distance from the window's right and bottom edges, to re-lay out on resize before the UI reports. */
     private pageInsets: { right: number; bottom: number } | null = null;
     private trackMouse = false;
+    /** Who should have keyboard focus (see "Keyboard focus" below); null means the UI. */
+    private intendedFocus: Electron.WebContents | null = null;
+    /** Who had it before a focusable overlay took it, to give it back when that overlay hides. */
+    private focusBeforeOverlay: Electron.WebContents | null = null;
+    private lastPointerDown: { contents: Electron.WebContents | null; at: number } = { contents: null, at: 0 };
     private stateScheduled = false;
     private saveTimer: NodeJS.Timeout | null = null;
     private destroyed = false;
@@ -173,6 +180,7 @@ export class TabManager {
 
         this.win.on("resize", () => this.onWindowResize());
         this.win.on("closed", () => this.destroy());
+        this.watchFocus(this.shell);
     }
 
     // ---- State to the renderer ---------------------------------------------
@@ -447,7 +455,9 @@ export class TabManager {
             page.stopFindInPage("clearSelection");
             return;
         }
-        page.findInPage(query, { forward, findNext });
+        // Electron's findNext means "start a new find session" (true for a new query), the
+        // opposite of the UI's "go to the next match of the same query".
+        page.findInPage(query, { forward, findNext: !findNext });
     }
 
     stopFind(tabId: string) {
@@ -564,6 +574,7 @@ export class TabManager {
         registerView(wc, "page", this.shell, tab.id);
         this.win.contentView.addChildView(view);
         this.opts.setUpPage(wc);
+        this.watchFocus(wc);
         this.wirePage(tab.id, entry);
         // Its first commit is the tab's current entry (post-redirect), not a new one.
         this.pendingNav.add(tab.id);
@@ -754,7 +765,11 @@ export class TabManager {
             if (!view) continue;
             const current = view.getBounds();
             if (current.x !== bounds.x || current.y !== bounds.y || current.width !== bounds.width || current.height !== bounds.height) view.setBounds(bounds);
-            if (view.getVisible() !== visible) view.setVisible(visible);
+            if (view.getVisible() !== visible) {
+                view.setVisible(visible);
+                // A hidden page can't keep the keyboard (an internal page or another tab is showing).
+                if (!visible && view.webContents.isFocused()) this.shell.focus();
+            }
         }
         const active = this.activeTab();
         for (const [tabId, entry] of this.devtools) {
@@ -796,6 +811,7 @@ export class TabManager {
             view.setVisible(false);
             registerView(host, "devtools", this.shell, tabId);
             this.opts.setUpAuxiliary(host);
+            this.watchFocus(host);
             this.win.contentView.addChildView(view);
             this.raiseAuxiliaryViews();
             entry = { view, target, bounds: null, primed: false, quietClose: false };
@@ -890,6 +906,7 @@ export class TabManager {
         view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
         registerView(guest, "overlay", this.shell);
         this.opts.setUpAuxiliary(guest);
+        this.watchFocus(guest);
         this.win.contentView.addChildView(view);
         const entry: OverlayEntry = { view, docId, focusable: false, shown: false };
         this.overlays.set(slot, entry);
@@ -915,7 +932,8 @@ export class TabManager {
         } else if (entry.shown) {
             entry.shown = false;
             entry.view.setVisible(false);
-            if (entry.view.webContents.isFocused()) this.shell.focus();
+            const guest = entry.view.webContents;
+            if (guest.isFocused() || this.intendedFocus === guest) this.focusAfterOverlay();
         }
     }
 
@@ -925,6 +943,101 @@ export class TabManager {
         if (!entry || entry.view.webContents.isDestroyed()) return;
         entry.focusable = true;
         entry.view.webContents.focus();
+    }
+
+    /** Keyboard focus back to the UI (it focuses one of its own elements next). */
+    focusUi() {
+        if (!this.shell.isDestroyed()) this.shell.focus();
+    }
+
+    // ---- Keyboard focus ---------------------------------------------------------------
+    // One view of the window has keyboard focus. Two things move it that shouldn't
+    // (spike 2, PLAN.md 3.1): any navigation in any view grabs it, and clicking an overlay
+    // (a transparent view) takes it. So main tracks who should have it: whoever the user last
+    // clicked, or whatever focus() was called on (each tracked webContents' focus() is wrapped
+    // to record that: the UI's focusPage, the agent's wc.focus() before real input, ...).
+    // An unrequested focus change is undone. A click into an overlay that doesn't take
+    // keyboard input (a menu item, a suggestion) hands focus straight back.
+
+    private watchFocus(contents: Electron.WebContents) {
+        const nativeFocus = contents.focus.bind(contents);
+        contents.focus = () => {
+            this.intendFocus(contents);
+            nativeFocus();
+        };
+        contents.on("input-event", (_event, input) => {
+            if (input.type === "mouseDown") this.lastPointerDown = { contents, at: Date.now() };
+        });
+        contents.on("focus", () => this.onViewFocus(contents));
+    }
+
+    private overlayEntryOf(contents: Electron.WebContents): OverlayEntry | undefined {
+        for (const entry of this.overlays.values()) if (entry.view.webContents === contents) return entry;
+        return undefined;
+    }
+
+    private intendFocus(contents: Electron.WebContents) {
+        const intoOverlay = !!this.overlayEntryOf(contents);
+        const current = this.intendedFocus;
+        if (intoOverlay && current !== contents && !(current && this.overlayEntryOf(current))) {
+            this.focusBeforeOverlay = current;
+        }
+        this.intendedFocus = contents;
+    }
+
+    private intendedTarget(): Electron.WebContents {
+        const target = this.intendedFocus;
+        return target && !target.isDestroyed() ? target : this.shell;
+    }
+
+    private onViewFocus(contents: Electron.WebContents) {
+        if (this.destroyed) return;
+        const overlay = this.overlayEntryOf(contents);
+        if (overlay && !overlay.focusable) {
+            // A click on a menu item / suggestion: keep the keyboard where it was.
+            setImmediate(() => {
+                if (this.destroyed || contents.isDestroyed() || !contents.isFocused()) return;
+                const target = this.intendedTarget();
+                if (target !== contents) target.focus();
+            });
+            return;
+        }
+        const focusedAt = Date.now();
+        const accept = () => {
+            this.intendFocus(contents);
+            const tabId = tabIdOfView(contents);
+            if (tabId && this.pages.get(tabId)?.view.webContents === contents) this.emit({ type: "page-focus", tabId });
+        };
+        if (contents === this.intendedFocus || (contents === this.shell && !this.intendedFocus)) {
+            accept();
+            return;
+        }
+        // The click that focused a view is reported just after the focus change.
+        setTimeout(() => {
+            if (this.destroyed || contents.isDestroyed()) return;
+            const pointer = this.lastPointerDown;
+            if (pointer.contents === contents && Math.abs(pointer.at - focusedAt) < 400) {
+                accept();
+                return;
+            }
+            if (contents === this.intendedFocus) return;
+            // Unrequested (a navigation somewhere grabbed it): give it back.
+            if (contents.isFocused()) this.intendedTarget().focus();
+        }, 40);
+    }
+
+    /** A focused overlay went away: back to whoever had focus before it. */
+    private focusAfterOverlay() {
+        const before = this.focusBeforeOverlay;
+        this.focusBeforeOverlay = null;
+        const target = before && !before.isDestroyed() && !this.overlayEntryOf(before) ? before : this.shell;
+        // A page that is hidden by now can't take it.
+        const tabId = tabIdOfView(target);
+        if (tabId && !this.pages.get(tabId)?.view.getVisible()) {
+            this.shell.focus();
+            return;
+        }
+        target.focus();
     }
 
     private destroyOverlay(slot: string) {
